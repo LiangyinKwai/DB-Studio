@@ -71,6 +71,7 @@ import { createRedisEditor, redisLanguage } from "./redis-editor.js";
 import { resolveRedisDatabase } from "./redis-target.js";
 import { initResultControls } from "./result-controls.js";
 import { initTextInputIme } from "./text-input-ime.js";
+import { browseFilterSql, refreshedFilters } from "./browse-filter.js";
 import { writeClipboardText } from "./clipboard.js";
 import { buildCopiedRowsSql, createExport, readTransferFile } from "./data-transfer.js";
 import { mountRowInputShortcuts, readRowInput } from "./row-input.js";
@@ -93,6 +94,7 @@ import { createRedisKeyDetails } from './redis-key-details.js';
 import { createRedisKeyOperations, redisTypeActions } from './redis-key-operations.js';
 import { initRedisMenus } from './redis-menu.js';
 import { redisValueForCopy, redisLocation } from './redis-ui.js';
+import { isKeysCommand, keysPattern, scanCommand, scanMatchingKeys } from './redis-scan.js';
 import { boundConsoleHistory, consoleOutputNotice, consoleOutputForCopy } from './redis-console-history.js';
 import { redisKeySearchPattern, redisKeyMatchesSearch, searchRedisDatabases } from './redis-search.js';
 import { createConnectionGroups } from "./connection-groups-ui.js";
@@ -3203,7 +3205,15 @@ function renderOutput() {
   refs.resultFilter.hidden = mode !== "result" || !result.columns.length;
   if (state.gridResult !== result) {
     state.gridResult = null;
-    resultGrid.setResult({ columns: result.columns, rows: result.rows });
+    resultGrid.setResult({
+      columns: result.columns, rows: result.rows,
+      onCopyFilterSql: tab.browse ? async (filters, search) => {
+        try {
+          await copyText(browseFilterSql(tab.browse, driverForBrowse(tab.browse), result.columns, filters, search));
+          showToast("已复制查询 SQL，包含当前筛选条件，不限分页");
+        } catch (error) { showToast(`复制失败：${errorText(error)}`, "error"); }
+      } : null,
+    });
     // Filtering retains original row indices so inspection/editing/export agree.
     resultGrid.textFilter = filter;
     if (tab.gridState) resultGrid.restoreViewState(tab.gridState);
@@ -3391,6 +3401,9 @@ function renderRedisConsoleDatabase(tab) {
   picker.title = reason || `切换当前命令台的逻辑库（连接默认 DB ${redisProfileDatabase(profile)}）`;
 }
 function updateRedisInputActions(tab) {
+  refs.redisScanStop.hidden = !tab.scanning;
+  refs.redisScanStop.disabled = Boolean(tab.cancelRequested);
+  refs.redisConsoleRun.hidden = Boolean(tab.scanning);
   refs.redisConsoleRun.disabled = Boolean(tab.running || !tab.sql?.trim());
   refs.redisClearEditor.disabled = Boolean(tab.running || !tab.sql);
 }
@@ -3408,18 +3421,33 @@ function renderRedisConsole(tab) {
   const renderKey = `${tab.id}:${tab.consoleRevision || 0}`;
   if (refs.redisConsoleOutput.dataset.renderKey === renderKey) return;
   const output = refs.redisConsoleOutput;
-  const sameConsole = output.dataset.renderKey?.startsWith(`${tab.id}:`);
-  const follow = !sameConsole || output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-  const scrollTop = output.scrollTop;
   output.dataset.renderKey = renderKey;
-  refs.redisConsoleOutput.innerHTML = history.length
+  // Reverse the display only. Reuse, copy and history eviction use chronological indices.
+  output.innerHTML = history.length
     ? history.map((entry, index) => {
-      const entryDatabase = entry.database ?? database;
-      const notice = [entry.commandTruncated ? '命令过长，历史仅保留前段，不能复用此记录。' : '', consoleOutputNotice(entry)].filter(Boolean).join(' ');
-      return `<article class="redis-console-entry${entry.error ? " has-error" : ""}"><div class="redis-entry-header"><span class="redis-entry-status ${entry.pending ? "pending" : entry.error ? "error" : "success"}">${entry.pending ? "执行中" : entry.error ? "失败" : entry.truncated || entry.outputTruncated ? "完成 · 部分输出" : "完成"}</span><span class="redis-entry-database">DB ${entryDatabase}</span><span class="redis-entry-meta">${entry.elapsedMs != null ? `${Number(entry.elapsedMs).toFixed(1)} ms` : ""}</span><span class="toolbar-spacer"></span><button type="button" class="quiet-btn" data-redis-reuse="${index}" title="将命令放回编辑器"${entry.commandTruncated ? ' disabled' : ''}>复用</button><button type="button" class="quiet-btn" data-redis-copy="${index}"${entry.pending || entry.outputReleased ? " disabled" : ""}>${entry.truncated || entry.outputTruncated ? '复制预览' : '复制结果'}</button></div><pre class="redis-console-command selectable-text">${escapeHtml(entry.command || "")}</pre>${notice ? `<p class="redis-console-notice">${escapeHtml(notice)}</p>` : ''}${entry.output ? `<pre class="redis-console-result${entry.error ? " error" : ""} selectable-text">${escapeHtml(entry.output)}</pre>` : ""}</article>`;
-    }).join("")
+      const expanded = index === history.length - 1;
+      const partial = entry.truncated || entry.outputTruncated;
+      const status = entry.pending ? "执行中" : entry.error ? "失败" : partial ? "完成 · 部分输出" : "完成";
+      const notice = [entry.commandTruncated ? '命令过长，历史仅保留前段，不能复用此记录。' : '', entry.scanSummary, consoleOutputNotice(entry)].filter(Boolean).join(' ');
+      return `<article class="redis-console-entry${entry.error ? " has-error" : ""}">
+        <div class="redis-entry-header">
+          <button type="button" class="redis-entry-toggle" data-redis-toggle="${index}" aria-expanded="${expanded}" aria-controls="redis-output-${index}" title="展开或折叠执行结果">
+            <span class="redis-entry-status ${entry.pending ? "pending" : entry.error ? "error" : "success"}">${status}</span>
+            <span class="redis-entry-database">DB ${entry.database ?? database}</span>
+            <span class="redis-entry-meta">${entry.elapsedMs != null ? `${Number(entry.elapsedMs).toFixed(1)} ms` : ""}</span>
+          </button>
+          <button type="button" class="quiet-btn" data-redis-reuse="${index}" title="将命令放回编辑器"${entry.commandTruncated ? ' disabled' : ''}>复用</button>
+          <button type="button" class="quiet-btn" data-redis-copy="${index}"${entry.pending || entry.outputReleased ? " disabled" : ""}>${partial ? '复制预览' : '复制结果'}</button>
+        </div>
+        <pre class="redis-console-command selectable-text">${escapeHtml(entry.command || "")}</pre>
+        <div id="redis-output-${index}"${expanded ? '' : ' hidden'}>
+          ${notice ? `<p class="redis-console-notice">${escapeHtml(notice)}</p>` : ''}
+          ${entry.output ? `<pre class="redis-console-result${entry.error ? " error" : ""} selectable-text">${expanded ? escapeHtml(entry.output) : ''}</pre>` : ""}
+        </div>
+      </article>`;
+    }).reverse().join("")
     : `<div class="redis-console-empty"><div class="redis-empty-symbol" aria-hidden="true">›_</div><h3>从一条命令开始</h3><p>命令、参数说明和 Key 补全，随输入出现。</p><div class="redis-command-examples"><button type="button" data-redis-example="PING"><code>PING</code><span>检查连接</span></button><button type="button" data-redis-example="INFO server"><code>INFO server</code><span>实例信息</span></button><button type="button" data-redis-example="SCAN 0 MATCH * COUNT 100"><code>SCAN 0</code><span>浏览 Key</span></button></div></div>`;
-  output.scrollTop = follow ? output.scrollHeight : scrollTop;
+  output.scrollTop = 0;
 }
 function structurePlaceholder(tab) {
   const noun = structureNoun(tab?.inspectedObject || tab?.browse);
@@ -4701,7 +4729,28 @@ function isRedisReadCommand(sql) {
     "INFO", "PING", "DBSIZE",
   ]).has(command);
 }
-function confirmRedisCommand(sql, hasDrafts = false) {
+async function confirmRedisCommand(tab, sql, hasDrafts) {
+  if (isKeysCommand(sql)) {
+    const pattern = keysPattern(sql);
+    const direct = tab.console && tab.mode === "write";
+    if (pattern === null) {
+      showToast("KEYS 需要一个匹配模式，例如 KEYS shopify:event:*", "error");
+      return false;
+    }
+    if (tab.redisMulti && !direct) {
+      showToast("请先结束 Redis 事务，再使用 SCAN 分批扫描", "error");
+      return false;
+    }
+    const hint = tab.redisMulti ? "事务结束后才能使用自动分批扫描。"
+      : (direct ? "" : "当前连接限制直接执行 KEYS。") + "改用 SCAN 将分批扫描并汇总去重，最多显示 10,000 个 Key 或 1 MiB 输出。";
+    const choice = await confirmAction(`KEYS 会扫描当前数据库中的所有 Key。数据量较大时可能阻塞 Redis，影响其他请求。该命令不会修改数据。\n\n${hint}${hasDrafts ? '\n\n' + discardDraftMessage : ''}`, {
+      title: "Redis 性能风险提示", detail: sql,
+      acceptLabel: direct ? "继续执行 KEYS" : "改用 SCAN",
+      alternativeLabel: direct && !tab.redisMulti ? "改用 SCAN" : "",
+    });
+    if (!choice) return false;
+    return !direct || choice === "alternative" ? { pattern } : true;
+  }
   if (isRedisReadCommand(sql)) {
     return !hasDrafts || confirmAction(discardDraftMessage, { title: "执行 Redis 命令？", detail: sql, acceptLabel: "放弃并执行" });
   }
@@ -4868,7 +4917,7 @@ async function loadOpenedObjectData(tab, prefetched = null) {
     if (activeTab() === tab && state.tabs.includes(tab)) renderOutput();
   }
 }
-async function runRedisCommand(tab, sqlText, connectionId, drafts = []) {
+async function runRedisCommand(tab, sqlText, connectionId, drafts = [], scanPattern = null) {
   if (tab.closed) return;
   const writeMode = tab.mode === "write";
   const database = redisTabDatabase(tab);
@@ -4879,6 +4928,7 @@ async function runRedisCommand(tab, sqlText, connectionId, drafts = []) {
   if (tab.closed) return;
   if (drafts.length && !discardCellDrafts(drafts)) return;
   tab.running = true;
+  tab.scanning = scanPattern !== null;
   tab.queryId = makeId("redis-run");
   tab.error = false;
   tab.cancelled = false;
@@ -4896,17 +4946,22 @@ async function runRedisCommand(tab, sqlText, connectionId, drafts = []) {
   renderOutput();
   const isActive = () => activeExecutionTab() === tab;
   try {
-    const payload = await call("execute_redis_command", {
+    const execute = sql => call("execute_redis_command", {
       request: {
         connectionId,
         database,
-        sql: sqlText,
+        sql,
         queryId: tab.queryId,
         readOnly: !writeMode,
         console: Boolean(tab.console),
         consoleId: tab.console ? tab.id : null,
       },
     });
+    const payload = tab.scanning
+      ? await scanMatchingKeys(scanPattern, execute, () => tab.closed || tab.cancelRequested, (pages, count) => {
+          if (consoleEntry && isActive()) refs.redisConsoleHint.textContent = `已扫描 ${pages} 批，匹配 ${count} 个 Key`;
+        })
+      : await execute(sqlText);
     if (tab.closed) return;
     const rows = payload.rows || [];
     tab.result = {
@@ -4934,6 +4989,7 @@ async function runRedisCommand(tab, sqlText, connectionId, drafts = []) {
     }
     if (consoleEntry) {
       consoleEntry.output = redisConsoleOutput(payload);
+      if (tab.scanning) consoleEntry.scanSummary = `${payload.truncated ? "已达输出上限，扫描提前停止" : "分批扫描完成"} · ${payload.pages} 批 · ${payload.rowCount} 个 Key`;
       consoleEntry.truncated = Boolean(payload.truncated);
       consoleEntry.elapsedMs = tab.result.elapsedMs;
       consoleEntry.pending = false;
@@ -4971,6 +5027,7 @@ async function runRedisCommand(tab, sqlText, connectionId, drafts = []) {
     // Release again after the invoke settles in case IPC delivered close before
     // the execution request had entered the backend. Never reuse a closed ID.
     if (tab.closed) void releaseRedisConsoleSession(tab);
+    tab.scanning = false;
     tab.running = false;
     tab.queryId = null;
     tab.cancelRequested = false;
@@ -5060,18 +5117,21 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   }
   if (tab.awaitingDatabase) { querySchemaSelect.open(); return; }
   if (profile?.driver === "redis") {
-    if (state.redisConsole === tab) return runRedisCommand(tab, sqlText, connectionId);
-    const drafts = cellDraftsForTabs([tab]);
+    if (state.redisConsole === tab && !isKeysCommand(sqlText)) return runRedisCommand(tab, sqlText, connectionId);
+    const drafts = tab.console ? [] : cellDraftsForTabs([tab]);
     if (hasSavingCellDrafts(drafts)) return;
     tab.confirming = true;
     renderTabs();
     try {
-      if (await confirmRedisCommand(sqlText, Boolean(drafts.length)) && activeExecutionTab() === tab) {
-        await runRedisCommand(tab, sqlText, connectionId, drafts);
+      const choice = await confirmRedisCommand(tab, sqlText, Boolean(drafts.length));
+      if (choice && activeExecutionTab() === tab) {
+        const pattern = choice.pattern ?? null;
+        await runRedisCommand(tab, pattern === null ? sqlText : scanCommand(pattern), connectionId, drafts, pattern);
       }
     } finally {
       tab.confirming = false;
       renderTabs();
+      if (tab.console && activeExecutionTab() === tab) renderRedisConsoleDatabase(tab);
     }
     return;
   }
@@ -5190,7 +5250,11 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
       void loadQueryEditTable(tab, tab.result, payload.editSource, profile.driver);
     }
     tab.refreshing = false;
-    tab.gridState = tab.paging ? tab.paging.view : null;
+    const filters = state.gridResult === previousResult ? resultGrid.filters : tab.gridState?.filters;
+    tab.gridState = tab.paging?.view ?? null;
+    if (tab.browse && previousResult && !tab.paging && filters?.length) {
+      tab.gridState = { filters: refreshedFilters(filters, previousResult.columns, tab.result.columns) };
+    }
     const statementCount = payload.statement_count || 1;
     const scriptOutcome = payload.transaction_script === "commit" ? "事务脚本已提交"
       : payload.transaction_script === "rollback" ? "事务脚本已回滚" : "";
@@ -7505,6 +7569,12 @@ function bindEvents() {
     if (refs.redisConsoleDatabase.disabled || database === redisTabDatabase(tab)) return;
     void runRedisCommand(tab, `SELECT ${database}`, tab.connectionId);
   });
+  refs.redisScanStop.addEventListener("click", () => {
+    const tab = activeExecutionTab();
+    if (!tab?.scanning) return;
+    tab.cancelRequested = true;
+    updateRedisInputActions(tab);
+  });
   refs.redisConsoleRun.addEventListener("click", () => void runQuery());
   refs.redisClearEditor.addEventListener("click", () => { redisEditor.setValue(""); redisEditor.focus(); });
   refs.redisClearOutput.addEventListener("click", () => {
@@ -7515,6 +7585,17 @@ function bindEvents() {
   refs.redisConsoleOutput.addEventListener("click", async event => {
     const tab = activeExecutionTab();
     if (!tab?.console) return;
+    const toggle = event.target.closest("[data-redis-toggle]");
+    if (toggle) {
+      const panel = document.getElementById(toggle.getAttribute("aria-controls"));
+      const expanded = panel.hidden;
+      // Avoid mounting megabytes of previous results until requested.
+      const result = panel.querySelector(".redis-console-result");
+      if (expanded && result && !result.textContent) result.textContent = tab.consoleHistory[Number(toggle.dataset.redisToggle)].output;
+      panel.hidden = !expanded;
+      toggle.setAttribute("aria-expanded", String(expanded));
+      return;
+    }
     const reuse = event.target.closest("[data-redis-reuse]");
     const copy = event.target.closest("[data-redis-copy]");
     const example = event.target.closest("[data-redis-example]");
@@ -7604,6 +7685,7 @@ function bindEvents() {
     if (!tab?.queryId) return;
     tab.cancelRequested = true;
     refs.stopQuery.disabled = true;
+    if (tab.scanning) return;
     try {
       const ok = await call("cancel_query", { queryId: tab.queryId });
       if (!ok) {

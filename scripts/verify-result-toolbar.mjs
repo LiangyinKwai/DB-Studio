@@ -152,19 +152,19 @@ try {
   await page.locator('#resultFilter').fill('');
   const gridBounds = () => page.locator('#resultGrid').boundingBox();
   const unselectedBounds = await gridBounds();
-  await page.locator('[data-select-row="0"]').check();
+  await page.locator('[data-select-row="0"]').click();
   await page.locator('#resultSelection').waitFor();
   assert.equal(await page.locator('#selectionCount').innerText(), '已选 1/500 行');
   assert.deepEqual(await gridBounds(), unselectedBounds);
-  await page.locator('[data-select-row="1"]').check();
+  await page.locator('[data-select-row="1"]').click({ modifiers: ['Meta'] });
   assert.equal(await page.locator('#selectionCount').innerText(), '已选 2/500 行');
   assert.ok(await page.locator('#editRow').isDisabled());
   assert.deepEqual(await gridBounds(), unselectedBounds);
-  await page.locator('[data-select-row="1"]').uncheck();
-  await page.locator('[data-select-row="0"]').uncheck();
+  await page.locator('[data-select-row="1"]').click({ modifiers: ['Meta'] });
+  await page.locator('[data-select-row="0"]').click({ modifiers: ['Meta'] });
   assert.ok(await page.locator('#resultSelection').isHidden());
   assert.deepEqual(await gridBounds(), unselectedBounds);
-  await page.locator('[data-select-row="0"]').check();
+  await page.locator('[data-select-row="0"]').click();
   await page.locator('#editRow').click();
   await page.locator('#mutationModal').waitFor();
   await page.locator('#cancelMutation').click();
@@ -181,7 +181,7 @@ try {
       await page.screenshot({ path: resolve(evidence, `${theme}-${width}.png`) });
     }
   }
-  await page.locator('[data-select-row="0"]').uncheck();
+  await page.locator('[data-select-row="0"]').click({ modifiers: ['Meta'] });
   assert.ok(await page.locator('#resultSelection').isHidden());
   const dataTabId = await page.locator('.query-tab.active').getAttribute('data-tab-id');
   await page.locator('#structureTab').click();

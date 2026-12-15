@@ -116,7 +116,7 @@ try {
   // Disabled fields must also be excluded when draft DOM values are stale.
   await field("computed").evaluate((input) => { input.value = "999"; });
   assert.equal(await submit(), 'INSERT INTO "public"."manual_keys" ("tenant", "id", "note")\nVALUES (E\'new-tenant\', E\'42\', E\'new row\');');
-  await page.locator('[data-select-row="0"]').check();
+  await page.locator('[data-select-row="0"]').click();
   await page.locator("#editRow").click();
   assert.ok(await field("tenant").isEditable(), "manual text key can be edited");
   assert.ok(await field("id").isEditable(), "manual integer key can be edited");
@@ -143,8 +143,8 @@ try {
   assert.equal(await submit(), 'INSERT INTO "public"."optional_identity" DEFAULT VALUES;');
   const verifyCopy = async (driver, table) => {
     await open(table, { insert: false });
-    await page.locator('[data-select-row="0"]').check();
-    await page.locator('[data-select-row="1"]').check();
+    await page.locator('[data-select-row="0"]').click();
+    await page.locator('[data-select-row="1"]').click({ modifiers: ['Meta'] });
     const before = mutations.length;
     await page.locator('.db-grid-row[data-row-index="1"] .db-grid-row-number').click({ button: "right" });
     await page.locator('[data-row-action="insert"]').click();

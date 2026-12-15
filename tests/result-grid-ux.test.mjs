@@ -151,81 +151,52 @@ test('copying prioritizes selected rows and preserves explicit native text selec
   }
 });
 
-function selectionCell({ row = null, checked = false, disabled = false } = {}) {
-  const checkbox = {
-    checked, disabled, dataset: row === null ? { selectAll: '' } : { selectRow: String(row) },
-    matches(selector) { return selector === (row === null ? '[data-select-all]' : '[data-select-row]'); },
+function selectionCell({ row = null } = {}) {
+  const button = {
+    dataset: row === null ? { selectAll: '' } : { selectRow: String(row) },
     focus() { this.focused = true; },
     closest(selector) { return selector === '.db-grid-selector' ? cell : null; },
   };
-  const cell = {
-    querySelector() { return checkbox; },
-    closest(selector) { return selector === '.db-grid-selector' ? cell : null; },
-  };
-  const number = { closest: selector => cell.closest(selector) };
-  return { cell, number, checkbox };
+  const cell = { querySelector: () => button, closest: button.closest };
+  return { cell, number: button };
 }
 
-test('selector cell padding and row number toggle once and focus the checkbox', () => {
+test('row number replaces selection and Ctrl or Meta toggles individual rows', () => {
   const grid = gridState();
-  const { cell, number, checkbox } = selectionCell({ row: 2 });
-  let updates = 0;
-  grid.updateSelectionDisplay = () => { updates++; };
-  grid.handleClick({ target: cell });
-  assert.deepEqual([...grid.selected], [2]);
-  assert.equal(checkbox.checked, true);
-  assert.equal(checkbox.focused, true);
-  assert.equal(updates, 1);
-  grid.handleClick({ target: number });
-  assert.equal(grid.selected.size, 0);
-  assert.equal(checkbox.checked, false);
-  assert.equal(updates, 2);
-});
-
-test('native checkbox click and change do not toggle twice, including Shift ranges', () => {
-  const grid = gridState();
-  grid.visibleOrder = [2, 0, 3];
-  grid.selected.add(2);
-  grid.selectionAnchor = 2;
-  const { checkbox } = selectionCell({ row: 3, checked: true });
-  let updates = 0;
-  grid.updateSelectionDisplay = () => { updates++; };
-  grid.handleClick({ target: checkbox, shiftKey: true });
-  assert.equal(checkbox.checked, true);
-  assert.equal(updates, 0);
-  grid.handleSelection({ target: checkbox });
-  assert.deepEqual([...grid.selected], [2, 0, 3]);
-  assert.equal(updates, 1);
-});
-
-test('Shift clicking row numbers selects and deselects the visible sorted range', () => {
-  const grid = gridState();
-  grid.visibleOrder = [2, 0, 3];
   const first = selectionCell({ row: 2 });
   const last = selectionCell({ row: 3 });
+  grid.handleClick({ target: first.cell });
+  assert.equal(first.number.focused, true);
+  grid.handleClick({ target: last.number, ctrlKey: true });
+  assert.deepEqual([...grid.selected], [2, 3]);
+  grid.handleClick({ target: first.number, metaKey: true });
+  assert.deepEqual([...grid.selected], [3]);
   grid.handleClick({ target: first.number });
-  grid.handleClick({ target: last.cell, shiftKey: true });
-  assert.deepEqual([...grid.selected], [2, 0, 3]);
-  assert.equal(grid.selectionAnchor, 2);
-  grid.handleClick({ target: last.number, shiftKey: true });
-  assert.equal(grid.selected.size, 0);
+  assert.deepEqual([...grid.selected], [2]);
 });
 
-test('whole header cell selects filtered rows from mixed state and then clears them', () => {
+test('Shift extends or shrinks a range in visible sorted order', () => {
+  const grid = gridState();
+  grid.visibleOrder = [2, 0, 3];
+  grid.handleClick({ target: selectionCell({ row: 2 }).number });
+  grid.handleClick({ target: selectionCell({ row: 3 }).cell, shiftKey: true });
+  assert.deepEqual([...grid.selected], [2, 0, 3]);
+  grid.handleClick({ target: selectionCell({ row: 0 }).number, shiftKey: true });
+  assert.deepEqual([...grid.selected], [2, 0]);
+  assert.equal(grid.selectionAnchor, 2);
+});
+
+test('header selects filtered rows from mixed state and then clears them', () => {
   const grid = gridState();
   grid.visibleOrder = [1, 3];
   grid.selected.add(1);
-  const { cell, number, checkbox } = selectionCell();
+  const { cell, number } = selectionCell();
+  assert.equal(grid.allRowsPressed(), 'mixed');
   grid.handleClick({ target: number });
   assert.deepEqual([...grid.selected], [1, 3]);
-  assert.equal(checkbox.checked, true);
+  assert.equal(grid.allRowsPressed(), 'true');
   grid.handleClick({ target: cell });
-  assert.equal(grid.selected.size, 0);
-  assert.equal(checkbox.checked, false);
-  checkbox.disabled = true;
-  grid.handleClick({ target: cell });
-  assert.equal(grid.selected.size, 0);
-  assert.equal(checkbox.checked, false);
+  assert.equal(grid.allRowsPressed(), 'false');
 });
 
 test('directional sort buttons choose their direction directly and toggle only that direction off', () => {

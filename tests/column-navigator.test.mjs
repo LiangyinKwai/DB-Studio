@@ -26,7 +26,7 @@ function gridState() {
     selected: new Set([1]), selectedColumns: new Set([0, 2]),
     filters: [{ column: 1, operator: 'contains', value: 'second' }],
     activeCell: { position: 1, column: 0 },
-    offsets: [52, 252, 452], widths: [200, 200, 200],
+    offsets: [40, 240, 440], widths: [200, 200, 200],
     viewport: { scrollLeft: 0, scrollTop: 0, clientWidth: 360 },
     header: { querySelector() { return null; } },
     closeFilter() {}, closeCellMenu() {}, suspendCellEdit() { this.suspended = true; },
@@ -74,7 +74,7 @@ test('reveal scrolls virtual columns while preserving original row, filters and 
   const filters = grid.filters;
   const order = grid.visibleOrder;
   assert.equal(grid.revealColumn(2), true);
-  assert.equal(grid.viewport.scrollLeft, 292);
+  assert.equal(grid.viewport.scrollLeft, 280);
   assert.deepEqual(grid.activeCell, { position: 1, column: 2 });
   assert.equal(grid.suspended, true);
   assert.equal(grid.focusedWithScroll, true);

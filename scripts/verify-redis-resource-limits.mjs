@@ -109,7 +109,7 @@ try {
   const sqlTabId = await page.locator('.query-tab.active').getAttribute('data-tab-id');
   await connect('redis-local'); await expand(3); await openConsole();
   await run('TRUNCATED');
-  const first = page.locator('.redis-console-entry').first();
+  const first = page.locator('.redis-console-entry').last();
   assert.match(await first.innerText(), /完成 · 部分输出/);
   assert.match(await first.locator('.redis-console-notice').innerText(), /仅显示部分输出/);
   await first.getByRole('button', { name: '复制预览', exact: true }).click();
@@ -119,7 +119,15 @@ try {
   checks.push('backend truncation has a visible notice and warning in copied preview');
 
   for (let index = 0; index < 6; index++) await run(`BIG ${index}`);
+  const output = page.locator('#redisConsoleOutput');
+  await output.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  assert.ok(await output.evaluate(node => node.scrollTop > 0));
+  await run('BIG 6');
+  assert.equal(await output.evaluate(node => node.scrollTop), 0);
+  assert.equal(await output.locator('[aria-expanded="true"]').count(), 1);
+  assert.equal(await output.locator('.redis-console-command').first().innerText(), 'BIG 6');
   assert.equal(await first.locator('[data-redis-copy]').isDisabled(), true);
+  await first.locator('[data-redis-toggle]').click();
   assert.match(await first.locator('.redis-console-notice').innerText(), /旧输出缓存已释放/);
   const outputBytes = await page.locator('.redis-console-result').evaluateAll(nodes => nodes.reduce((size, node) => size + node.textContent.length * 2, 0));
   assert.ok(outputBytes <= 4 * 1024 * 1024, `retained output is ${outputBytes} bytes`);

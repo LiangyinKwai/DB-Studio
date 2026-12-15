@@ -21,6 +21,11 @@ body .redis-console { display: flex; flex: 1; min-height: 0; flex-direction: col
 body .redis-console-output { flex: 1; min-height: 0; overflow: auto; padding: 6px 18px 18px; }
 body .redis-console-entry { margin: 0 0 12px; border: 1px solid var(--app-border); border-radius: 8px; overflow: hidden; background: var(--input-bg); }
 .redis-entry-header { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 12px; border-bottom: 1px solid var(--app-border); background: color-mix(in srgb, var(--app-panel) 65%, var(--input-bg)); }
+.redis-entry-toggle { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 4px 0; background: transparent; border: 0; cursor: pointer; color: var(--app-muted); }
+.redis-entry-toggle::before { content: ""; width: 6px; height: 6px; margin: 0 3px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(-45deg); }
+.redis-entry-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
+.redis-entry-toggle:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
+body .redis-console .redis-console-entry:has(.redis-entry-toggle[aria-expanded="false"]) .redis-console-command { padding-block: 6px; border-bottom: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .redis-entry-status { font-size: 10px; font-weight: 600; }
 .redis-entry-status.success { color: var(--success, #6eae8b); }
 .redis-entry-status.error { color: var(--error); }

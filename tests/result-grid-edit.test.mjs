@@ -378,7 +378,7 @@ function domGrid(t) {
   for (const name of ['mountCellEditor', 'unmountCellEditor', 'updateCellEditor', 'render', 'invalidate', 'focusActiveCell']) delete grid[name];
   Object.assign(grid, {
     viewport: new GridNode(), canvas: new GridNode(), body: new GridNode(), header: new GridNode(),
-    widths: [112, 180], offsets: [52, 164], container: new GridNode(),
+    widths: [112, 180], offsets: [40, 152], container: new GridNode(),
     renderHeader() {}, headerSignature: '', renderSignature: '',
     scheduleRender() { this.render(); },
   });

@@ -155,9 +155,9 @@ try {
   await page.locator('.db-grid-cell-menu').getByRole('menuitem', { name: '查看详情', exact: true }).click();
   assert.ok(await page.locator('#cellValue').isEditable()); assert.ok(await page.locator('#saveCell').isVisible());
   await page.locator('#closeCell').click();
-  await page.locator('[data-select-row="0"]').check(); await page.locator('#editRow').click();
+  await page.locator('[data-select-row="0"]').click(); await page.locator('#editRow').click();
   assert.ok(await page.locator('[data-mutation-column="id"]').isEditable());
-  await page.locator('#closeMutation').click(); await page.locator('[data-select-row="0"]').uncheck();
+  await page.locator('#closeMutation').click(); await page.locator('[data-select-row="0"]').click({ modifiers: ['Meta'] });
   for (const width of [1440, 1060]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 680 });
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));

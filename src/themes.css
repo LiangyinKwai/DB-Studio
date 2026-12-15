@@ -359,6 +359,8 @@ body .db-grid-row:hover .db-grid-selector { background: var(--hover-bg); color: 
 body .db-grid-row[aria-selected="true"], body .db-grid-row[aria-selected="true"] .db-grid-selector {
   background: var(--selected-bg); color: var(--app-text);
 }
+body .db-grid-row-number:hover, body .db-grid-row-number[aria-pressed="mixed"] { color: var(--accent-focus); background: var(--hover-bg); }
+body .db-grid-selector .db-grid-row-number[aria-pressed="true"] { background: var(--accent); color: white; font-weight: 600; }
 body .db-grid-row[aria-selected="true"]:hover { background: var(--selected-hover-bg); }
 body .db-grid-number { color: var(--syntax-number); font-variant-numeric: tabular-nums; }
 body .db-grid-boolean { color: var(--syntax-boolean); font-weight: 500; }
@@ -366,8 +368,8 @@ body .db-grid-boolean-true { color: var(--success); }
 body .db-grid-boolean-false { color: var(--app-muted); }
 body .db-grid-cell:focus { background: var(--selected-bg); outline-color: var(--accent-focus); }
 body .db-grid-column[aria-sort] .db-grid-sort-indicator { color: var(--app-muted); }
-body .db-grid-checkbox, body .database-option input, body .database-select-all input { accent-color: var(--accent); }
-body .db-grid-sort:focus-visible, body .db-grid-checkbox:focus-visible { outline-color: var(--accent-focus); }
+body .database-option input, body .database-select-all input { accent-color: var(--accent); }
+body .db-grid-sort:focus-visible, body .db-grid-row-number:focus-visible { outline-color: var(--accent-focus); }
 
 .theme-dark { background: linear-gradient(135deg, #252c3d, #121622); box-shadow: 0 0 0 1px #64748b; }
 .theme-light { background: linear-gradient(135deg, #ffffff, #e6edf7); box-shadow: 0 0 0 1px #64748b; }

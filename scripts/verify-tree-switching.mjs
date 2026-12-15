@@ -109,7 +109,7 @@ try {
     await panel.getByRole('button', { name: '应用筛选', exact: true }).click();
     await page.locator('[data-sort-column="0"][data-sort-direction="1"]').click();
     await page.locator('[data-sort-column="0"][data-sort-direction="-1"]').click();
-    await page.locator('[data-select-row="499"]').check();
+    await page.locator('[data-select-row="499"]').click();
     const viewport = page.locator('.db-grid-viewport');
     await viewport.evaluate((node) => { node.scrollTop = 320; });
     await page.waitForTimeout(50);

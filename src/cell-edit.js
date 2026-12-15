@@ -109,7 +109,7 @@ export function validateCellDraft(value, { dataType = '', allowNull = false } = 
   return value;
 }
 
-function quoteIdentifier(value, driver) {
+export function quoteIdentifier(value, driver) {
   if (!validIdentifier(value)) throw new Error('表名、字段名和主键名不能为空或包含空字符');
   const quote = driver === 'mysql' ? '`' : '"';
   return quote + value.replaceAll(quote, quote + quote) + quote;

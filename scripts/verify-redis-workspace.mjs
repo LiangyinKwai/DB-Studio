@@ -94,8 +94,12 @@ if (!["list_redis_keys", "get_redis_value", "execute_redis_command", "save_redis
   if (command === "execute_redis_command") {
     const request = args?.request || {};
     const connectionId = requireConnection(request, command);
-    if (request.readOnly) throw new Error("Redis mutation is read-only");
     const sql = String(request.sql || "");
+    if (request.readOnly && !sql.startsWith("SCAN ")) throw new Error("Redis mutation is read-only");
+    if (sql === 'SCAN 0 MATCH "shopify event:*" COUNT 500') return { raw: ["12", ["a", "b"]] };
+    if (sql === 'SCAN 12 MATCH "shopify event:*" COUNT 500') return { raw: ["0", ["b", "c"]] };
+    if (sql === "SCAN 0 MATCH slow:* COUNT 500") { await wait(600); return { raw: ["13", []] }; }
+    if (sql === "KEYS shopify:event:*") return { raw: ["shopify:event:1"] };
     const get = sql.match(/^GET\s+"?([^"\s]+)"?\s*$/i);
     if (get) {
       const value = storeFor(connectionId, request.database).get(get[1])?.value ?? null;
@@ -326,6 +330,11 @@ await check("Redis console completes commands and shows argument hints without e
   expect(await input.innerText() === "HGET", "Enter did not accept completion");
   expect(calls("execute_redis_command").length === before, "completion executed a command");
   expect((await page.locator("#redisConsoleHint").innerText()).includes("key field"), "parameter hint missing");
+  await input.fill("KEYS *");
+  await page.locator("#redisConsoleRun").click();
+  await page.locator("#confirmActionAlternative").waitFor();
+  await page.locator("#confirmActionCancel").click();
+  expect(calls("execute_redis_command").length === before, "dedicated console bypassed KEYS confirmation");
   await page.locator("#closeRedisConsole").click();
 });
 
@@ -486,6 +495,52 @@ await check("Redis MEMORY PURGE requires write confirmation", async () => {
   await wait(100);
   expect(prompted, "MEMORY PURGE was treated as a read-only command without confirmation");
   expect(calls("execute_redis_command").length === before, "cancelled MEMORY PURGE was executed");
+});
+
+await check("KEYS explains blocking, supports cancel, direct execution and batched SCAN", async () => {
+  const input = page.locator("#redisConsoleInput");
+  const run = page.locator("#redisConsoleRun");
+  const prompt = async command => {
+    await input.fill(command);
+    await run.click();
+    await page.locator("#confirmActionModal").waitFor();
+    const message = await page.locator("#confirmActionMessage").innerText();
+    expect(message.includes("阻塞") && message.includes("不会修改数据") && !message.includes("这会修改"), "wrong KEYS warning");
+  };
+  const requests = () => calls("execute_redis_command").map(call => call.args.request);
+  const before = requests().length;
+  await prompt("KEYS shopify:event:*");
+  await page.locator("#confirmActionCancel").click();
+  expect(requests().length === before, "cancel ran KEYS");
+  await prompt('keys "shopify event:*"');
+  await page.locator("#confirmActionAlternative").click();
+  await waitFor(() => page.locator("#redisConsoleOutput").innerText().then(text => text.includes("分批扫描完成")), "scan summary");
+  const batch = requests().slice(before);
+  expect(batch.length === 2 && batch[0].sql === 'SCAN 0 MATCH "shopify event:*" COUNT 500' &&
+    batch[1].sql === 'SCAN 12 MATCH "shopify event:*" COUNT 500' && batch[0].database === batch[1].database &&
+    batch[0].consoleId === batch[1].consoleId, "incorrect SCAN target or cursor");
+  expect((await page.locator("#redisConsoleOutput").innerText()).includes("3 个 Key"), "missing deduplicated count");
+  await prompt("KEYS shopify:event:*");
+  await page.locator("#confirmActionAccept").click();
+  await waitFor(() => requests().at(-1).sql === "KEYS shopify:event:*", "direct KEYS");
+  await prompt("KEYS slow:*");
+  await page.locator("#confirmActionAlternative").click();
+  await page.locator("#redisScanStop").click();
+  await waitFor(() => page.locator("#redisConsoleOutput").innerText().then(text => text.includes("已取消")), "scan cancelled");
+  expect(requests().at(-1).sql === "SCAN 0 MATCH slow:* COUNT 500", "continued after stop");
+  await ensureRedisMode(page, "read");
+  await prompt('KEYS "shopify event:*"');
+  expect(await page.locator("#confirmActionAccept").innerText() === "改用 SCAN", "read-only console offered KEYS");
+  const prior = requests().length;
+  await page.locator("#confirmActionAccept").click();
+  await waitFor(() => requests().length === prior + 2 && run.isEnabled(), "read-only SCAN");
+  expect(requests().slice(prior).every(r => r.readOnly && r.sql.startsWith("SCAN ")), "read-only mode was not preserved");
+  await ensureRedisMode(page, "write");
+  await input.fill("MEMORY PURGE");
+  await run.click();
+  await page.locator("#confirmActionModal").waitFor();
+  expect(await page.locator("#confirmActionAlternative").isHidden(), "scan action leaked into write confirmation");
+  await page.locator("#confirmActionCancel").click();
 });
 
 await check("stale Redis scan cannot overwrite a newer connection", async () => {

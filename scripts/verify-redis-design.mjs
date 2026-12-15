@@ -132,6 +132,21 @@ try {
     assert.equal((await editorText()).trim(), "PING");
     assert.equal(await page.locator("#redisOutputCount").innerText(), "2");
   });
+  await check("newest output comes first and previous results expand independently", async () => {
+    const entries = page.locator(".redis-console-entry");
+    assert.deepEqual(await entries.locator(".redis-console-command").allTextContents(), ["PING", 'GET "key with space"']);
+    const old = entries.last();
+    const toggle = old.locator("[data-redis-toggle]");
+    assert.equal(await old.locator(".redis-console-result").isVisible(), false);
+    await toggle.click();
+    assert.equal(await page.locator(".redis-console-result:visible").count(), 2);
+    assert.match(await old.locator(".redis-console-result").innerText(), /Redis fixture value/);
+    await toggle.press("Enter");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    await old.locator("[data-redis-copy]").click();
+    assert.match(await page.evaluate(() => window.__REDIS_COPIED__), /Redis fixture value/);
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  });
   await check("reuse restores commands, copy returns results, clears preserve the other surface", async () => {
     await page.locator("[data-redis-reuse='0']").click();
     assert.equal((await editorText()).trim(), 'GET "key with space"');
@@ -148,7 +163,7 @@ try {
   await check("errors keep the command and render a failed result", async () => {
     await run("BOGUS");
     assert.equal((await editorText()).trim(), "BOGUS");
-    assert.match(await page.locator(".redis-console-entry").last().innerText(), /失败.*BOGUS.*ERR unknown/s);
+    assert.match(await page.locator(".redis-console-entry").first().innerText(), /失败.*BOGUS.*ERR unknown/s);
   });
   await check("cursor line drives usage hints and selections execute independently", async () => {
     await setInput("PING\nHGET users:1 name");
@@ -165,7 +180,7 @@ try {
   });
   await run("PING");
   await check("command and result blocks preserve separate lines and JSON formatting", async () => {
-    const layout = await page.locator(".redis-console-entry").last().evaluate(entry => {
+    const layout = await page.locator(".redis-console-entry").first().evaluate(entry => {
       const command = entry.querySelector(".redis-console-command");
       const result = entry.querySelector(".redis-console-result");
       return { commandDisplay: getComputedStyle(command).display, resultDisplay: getComputedStyle(result).display, resultSpace: getComputedStyle(result).whiteSpace, commandBottom: command.getBoundingClientRect().bottom, resultTop: result.getBoundingClientRect().top };

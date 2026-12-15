@@ -313,7 +313,7 @@
           <section class="redis-console" id="redisConsolePanel" hidden aria-label="Redis 命令工作区">
             <div class="redis-workspace-toolbar">
               <div class="redis-workspace-title"><span class="redis-workspace-mark" aria-hidden="true">R</span><strong>命令工作区</strong><span class="redis-target-label" id="redisConsoleContext"><span id="redisConsoleConnection"></span><select id="redisConsoleDatabase" aria-label="切换命令台逻辑库"></select></span></div>
-              <div class="redis-workspace-actions"><button class="quiet-btn" id="redisClearEditor" type="button">清空输入</button><button class="primary-btn" id="redisConsoleRun" type="button">执行 <kbd>⌘ ↵</kbd></button><button class="icon-btn" id="closeRedisConsole" type="button" title="关闭命令工作区" aria-label="关闭命令工作区">×</button></div>
+              <div class="redis-workspace-actions"><button class="quiet-btn" id="redisClearEditor" type="button">清空输入</button><button class="secondary-btn" id="redisScanStop" type="button" hidden>停止扫描</button><button class="primary-btn" id="redisConsoleRun" type="button">执行 <kbd>⌘ ↵</kbd></button><button class="icon-btn" id="closeRedisConsole" type="button" title="关闭命令工作区" aria-label="关闭命令工作区">×</button></div>
             </div>
             <div class="redis-command-editor-shell"><div id="redisCommandEditor"></div></div>
             <div class="redis-command-assistance"><span class="redis-assistance-label">用法</span><code id="redisConsoleHint">输入命令查看参数说明</code><span class="redis-editor-shortcuts"><kbd>Tab</kbd> 接受补全 <span>·</span> <kbd>⌘ ↵</kbd> 执行</span></div>
@@ -480,7 +480,7 @@
         <div class="dialog-header"><h2 id="confirmActionTitle" data-confirm-title>确认操作</h2></div>
         <p id="confirmActionMessage" data-confirm-message></p>
         <pre class="definition" data-confirm-detail hidden></pre>
-        <div class="dialog-actions"><span class="toolbar-spacer"></span><button class="secondary-btn" id="confirmActionCancel" value="cancel" autofocus>取消</button><button class="primary-btn" id="confirmActionAccept" value="accept">确认执行</button></div>
+        <div class="dialog-actions"><span class="toolbar-spacer"></span><button class="secondary-btn" id="confirmActionCancel" value="cancel" autofocus>取消</button><button class="secondary-btn" id="confirmActionAlternative" value="alternative" hidden></button><button class="primary-btn" id="confirmActionAccept" value="accept">确认执行</button></div>
       </form>
     </dialog>
     <dialog id="executionDetailsModal" class="execution-details-dialog" aria-labelledby="executionDetailsTitle">

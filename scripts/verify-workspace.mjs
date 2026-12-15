@@ -281,18 +281,20 @@ await check("schema visibility picker can hide and restore schemas per database"
 
 await check("multi-tab SQL stays isolated and undo does not cross the first tab", async () => {
   const editor = page.locator("#sqlEditor .cm-content");
-  await editor.click();
+  await page.locator("#addQueryTab").click();
+  const firstTab = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT 'fixture_tab_a'");
   await page.locator("#addQueryTab").click();
+  const secondTab = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT 'fixture_tab_b'");
-  await page.locator(".query-tab").nth(0).locator(".tab-select").click();
+  await page.locator(`[data-tab-id="${firstTab}"] .tab-select`).click();
   await waitFor(() => editor.innerText().then((value) => value.includes("fixture_tab_a")), "first tab text restore");
-  await page.locator(".query-tab").nth(1).locator(".tab-select").click();
+  await page.locator(`[data-tab-id="${secondTab}"] .tab-select`).click();
   await waitFor(() => editor.innerText().then((value) => value.includes("fixture_tab_b")), "second tab text restore");
   await editor.click();
   await page.keyboard.press("Meta+Z");
   expect(!(await editor.innerText()).includes("fixture_tab_b"), "undo did not affect the focused second editor");
-  await page.locator(".query-tab").nth(0).locator(".tab-select").click();
+  await page.locator(`[data-tab-id="${firstTab}"] .tab-select`).click();
   expect((await editor.innerText()).includes("fixture_tab_a"), "undo history crossed into first tab");
 });
 
@@ -467,7 +469,7 @@ await check("delayed query from another tab does not pollute the active tab", as
   await waitFor(() => viewport.evaluate((node) => node.scrollTop > 0 && node.scrollLeft > 0), "grid scroll");
   const before = await viewport.evaluate((node) => ({ top: node.scrollTop, left: node.scrollLeft }));
   const selected = page.locator("#resultGrid [data-select-row='999']");
-  if (await selected.count()) await selected.check();
+  if (await selected.count()) await selected.click();
   await page.locator("#messageTab").click();
   const messageTabId = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   await page.locator("#addQueryTab").click();
@@ -484,7 +486,7 @@ await check("delayed query from another tab does not pollute the active tab", as
   await page.locator("#resultTab").click();
   const after = await viewport.evaluate((node) => ({ top: node.scrollTop, left: node.scrollLeft }));
   expect(Math.abs(after.top - before.top) < 80 && Math.abs(after.left - before.left) < 80, "late result reset grid scroll");
-  if (await selected.count()) expect(await selected.isChecked(), "late result cleared selected row");
+  if (await selected.count()) expect(await selected.getAttribute("aria-pressed") === "true", "late result cleared selected row");
 });
 
 await check("late errors remain attached to the background tab", async () => {

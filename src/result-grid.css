@@ -25,15 +25,14 @@ body .db-grid-cell-active { outline: 1px solid var(--accent-focus, #a99bff); out
 body .db-grid-cell-draft::after { position: absolute; top: 2px; right: 2px; width: 5px; height: 5px; border-radius: 1px; background: var(--accent-muted, #b9b1ff); content: ''; pointer-events: none; }
 .db-grid-null { color: #68758a; font-style: italic; }
 .db-grid-number { color: #bcb5f3; }
-.db-grid-selector { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 4px; width: var(--db-grid-selector-width); height: var(--db-grid-row-height); padding: 0 5px; cursor: pointer; background: #171d27; border-right: 1px solid #343d4d; border-bottom: 1px solid #222a36; user-select: none; }
+.db-grid-selector { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; width: var(--db-grid-selector-width); height: var(--db-grid-row-height); padding: 0; cursor: pointer; background: #171d27; border-right: 1px solid #343d4d; border-bottom: 1px solid #222a36; user-select: none; }
 .db-grid-row:hover .db-grid-selector { background: #202939; }
 .db-grid-row[aria-selected="true"] .db-grid-selector { background: #2b2945; }
 .db-grid-corner { z-index: 6; height: var(--db-grid-header-height); background: #1d2430; border-bottom: 1px solid #343d4d; }
-.db-grid-checkbox { width: 12px; height: 12px; flex: none; margin: 0; accent-color: #9783ee; cursor: pointer; }
-.db-grid-row-number { font-variant-numeric: tabular-nums; flex: 1; min-width: 0; overflow: hidden; text-align: right; font-size: 10px; color: #6f7e94; }
+.db-grid-row-number { width: 100%; height: 100%; padding: 0; background: transparent; border: 0; border-radius: 0; font: inherit; font-variant-numeric: tabular-nums; text-align: center; font-size: 10px; color: #6f7e94; cursor: pointer; touch-action: none; }
 .db-grid-empty { position: sticky; left: 0; width: 100%; padding: clamp(24px, 7vh, 64px) 24px; color: var(--app-muted, #8b97a9); text-align: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 .db-grid-is-resizing, .db-grid-is-resizing * { cursor: col-resize !important; user-select: none !important; }
-.db-grid-sort:focus-visible, .db-grid-checkbox:focus-visible { outline: 2px solid #a99bff; outline-offset: -2px; }
+.db-grid-sort:focus-visible, .db-grid-row-number:focus-visible { outline: 2px solid #a99bff; outline-offset: -2px; }
 .db-grid-empty-icon { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 auto 14px; border: 1px solid var(--app-border, #343d4d); border-radius: 12px; background: var(--app-panel, #1a202b); color: var(--accent-muted, #b9b1ff); }
 .db-grid-empty-icon svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .db-grid-empty-title { display: block; color: var(--app-text, #d0d6e2); font-size: 14px; font-weight: 600; }

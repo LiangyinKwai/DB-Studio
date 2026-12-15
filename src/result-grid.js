@@ -1,6 +1,6 @@
 const ROW_HEIGHT = 32;
 const HEADER_HEIGHT = 36;
-const SELECTOR_WIDTH = 52;
+const SELECTOR_WIDTH = 40;
 const MIN_COLUMN_WIDTH = 80;
 const MAX_COLUMN_WIDTH = 800;
 const ROW_OVERSCAN = 6;
@@ -291,7 +291,14 @@ export class ResultGrid {
     this.container.classList.add('db-grid-host');
 
     this.viewport.addEventListener('scroll', () => { this.closeFilter(false); this.closeCellMenu(false); this.scheduleRender(); }, { ...options, passive: true });
-    this.viewport.addEventListener('change', (event) => this.handleSelection(event), options);
+    this.viewport.addEventListener('pointerdown', event => this.startRowDrag(event), options);
+    this.viewport.addEventListener('pointermove', event => this.moveRowDrag(event), options);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      this.viewport.addEventListener(type, event => {
+        if (this.rowDrag?.pointerId === event.pointerId && !this.viewport.hasPointerCapture(event.pointerId))
+          this.endRowDrag();
+      }, options);
+    }
     this.viewport.addEventListener('click', (event) => this.handleClick(event), options);
     this.viewport.addEventListener('dblclick', (event) => {
       const resize = event.target.closest('[data-resize-column]');
@@ -341,7 +348,9 @@ export class ResultGrid {
     this.setResult({ columns: [], rows: [] });
   }
 
-  setResult({ columns = [], rows = [] } = {}) {
+  setResult({ columns = [], rows = [], onCopyFilterSql } = {}) {
+    this.endRowDrag();
+    this.onCopyFilterSql = onCopyFilterSql;
     this.selectionVersion = (this.selectionVersion || 0) + 1;
     this.closeCellMenu(false);
     const previousSession = this.editSession;
@@ -500,6 +509,7 @@ export class ResultGrid {
   }
 
   destroy() {
+    this.endRowDrag();
     this.closeCellMenu(false);
     this.unmountCellEditor();
     this.editSession = null;
@@ -576,14 +586,14 @@ export class ResultGrid {
       const selector = element('div', 'db-grid-selector');
       selector.setAttribute('role', 'gridcell');
       selector.setAttribute('aria-colindex', '1');
-      selector.title = `点击选择第 ${position + 1} 行 · Shift + 点击连续选择`;
-      const checkbox = element('input', 'db-grid-checkbox');
-      checkbox.type = 'checkbox';
-      checkbox.tabIndex = -1;
-      checkbox.checked = this.selected.has(originalIndex);
-      checkbox.dataset.selectRow = String(originalIndex);
-      checkbox.setAttribute('aria-label', `选择第 ${position + 1} 行`);
-      selector.append(checkbox, element('span', 'db-grid-row-number', String(position + 1)));
+      const number = element('button', 'db-grid-row-number', String(position + 1));
+      number.type = 'button';
+      number.tabIndex = -1;
+      number.dataset.selectRow = String(originalIndex);
+      number.title = '点击选行 · ⌘ / Ctrl 多选 · Shift 连选 · 拖动连续选择 · 右键查看操作';
+      number.setAttribute('aria-label', `选择第 ${position + 1} 行`);
+      number.setAttribute('aria-pressed', String(this.selected.has(originalIndex)));
+      selector.append(number);
       row.append(selector);
       for (let column = columns.start; column < columns.end; column++) {
         const draft = this.cellEditSession(originalIndex, column);
@@ -628,14 +638,13 @@ export class ResultGrid {
     corner.setAttribute('role', 'columnheader');
     corner.setAttribute('aria-colindex', '1');
     corner.title = '点击全选或取消选择当前筛选结果';
-    const checkbox = element('input', 'db-grid-checkbox');
-    checkbox.type = 'checkbox';
-    checkbox.dataset.selectAll = '';
-    checkbox.checked = this.visibleOrder.length > 0 && this.selected.size === this.visibleOrder.length;
-    checkbox.indeterminate = this.selected.size > 0 && this.selected.size < this.visibleOrder.length;
-    checkbox.disabled = !this.visibleOrder.length;
-    checkbox.setAttribute('aria-label', '选择全部筛选结果');
-    corner.append(checkbox, element('span', 'db-grid-row-number', '#'));
+    const all = element('button', 'db-grid-row-number', '#');
+    all.type = 'button';
+    all.dataset.selectAll = '';
+    all.disabled = !this.visibleOrder.length;
+    all.setAttribute('aria-pressed', this.allRowsPressed());
+    all.setAttribute('aria-label', '选择全部筛选结果');
+    corner.append(all);
     const fragment = document.createDocumentFragment();
     fragment.append(corner);
     for (let index = columns.start; index < columns.end; index++) {
@@ -697,30 +706,92 @@ export class ResultGrid {
     this.header.replaceChildren(fragment);
   }
 
-  handleSelection(event) {
-    const target = event.target;
-    if (target.matches('[data-select-row], [data-select-all]')) this.clearColumnSelection();
-    if (target.matches('[data-select-all]')) {
-      this.selected = target.checked ? new Set(this.visibleOrder) : new Set();
+  allRowsPressed() {
+    return !this.selected.size ? 'false' : this.selected.size === this.visibleOrder.length ? 'true' : 'mixed';
+  }
+
+  selectRows(index, { ctrlKey, metaKey, shiftKey } = {}) {
+    this.clearColumnSelection();
+    const additive = ctrlKey || metaKey;
+    if (index === null) {
+      this.selected = this.allRowsPressed() === 'true' ? new Set() : new Set(this.visibleOrder);
       this.selectionAnchor = null;
-    } else if (target.matches('[data-select-row]')) {
-      const index = Number(target.dataset.selectRow);
-      target.checked ? this.selected.add(index) : this.selected.delete(index);
-    } else return;
+    } else if (shiftKey && this.selectionAnchor !== null) {
+      this.selected = selectRowRange(this.visibleOrder, additive ? this.selected : [], this.selectionAnchor, index, true);
+    } else {
+      if (!additive) this.selected.clear();
+      if (this.selected.has(index)) this.selected.delete(index);
+      else this.selected.add(index);
+      this.selectionAnchor = index;
+    }
     this.updateSelectionDisplay();
   }
 
-  updateSelectionDisplay() {
-    // Mutate only the visible checkboxes to preserve keyboard focus.
-    const all = this.header.querySelector('[data-select-all]');
-    if (all) {
-      all.checked = this.visibleOrder.length > 0 && this.selected.size === this.visibleOrder.length;
-      all.indeterminate = this.selected.size > 0 && this.selected.size < this.visibleOrder.length;
+  startRowDrag(event) {
+    this.ignoreRowDragClick = false;
+    const button = event.target.closest('[data-select-row]');
+    if (!button || event.button !== 0 || !event.isPrimary) return;
+    const index = Number(button.dataset.selectRow);
+    this.rowDrag = {
+      pointerId: event.pointerId, order: this.visibleOrder, index, y: event.clientY,
+      anchor: event.shiftKey ? this.selectionAnchor ?? index : index,
+      base: event.ctrlKey || event.metaKey ? new Set(this.selected) : [],
+    };
+    button.setPointerCapture(event.pointerId);
+  }
+
+  moveRowDrag(event) {
+    const drag = this.rowDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.y = event.clientY;
+    this.extendRowDrag();
+  }
+
+  extendRowDrag() {
+    const drag = this.rowDrag;
+    if (!drag || drag.order !== this.visibleOrder) return this.endRowDrag();
+    const top = this.viewport.getBoundingClientRect().top + HEADER_HEIGHT;
+    const bottom = top + this.viewport.clientHeight - HEADER_HEIGHT;
+    const y = Math.min(bottom - 1, Math.max(top, drag.y));
+    const position = Math.floor((y - top + this.viewport.scrollTop) / ROW_HEIGHT);
+    const index = drag.order[Math.min(position, drag.order.length - 1)];
+    if (!drag.active) {
+      if (index === drag.index) return;
+      // Capture on the stable viewport before virtual rows are replaced.
+      this.viewport.setPointerCapture(drag.pointerId);
+      this.viewport.focus({ preventScroll: true });
+      this.clearColumnSelection();
+      this.selectionAnchor = drag.anchor;
+      drag.active = true;
+      this.ignoreRowDragClick = true;
     }
-    for (const checkbox of this.body.querySelectorAll('[data-select-row]')) {
-      const selected = this.selected.has(Number(checkbox.dataset.selectRow));
-      checkbox.checked = selected;
-      checkbox.closest('.db-grid-row').setAttribute('aria-selected', String(selected));
+    if (drag.last !== index) {
+      drag.last = index;
+      this.selected = selectRowRange(drag.order, drag.base, drag.anchor, index, true);
+      this.updateSelectionDisplay();
+    }
+    if (!drag.frame && (drag.y < top || drag.y >= bottom)) {
+      drag.frame = requestAnimationFrame(() => {
+        drag.frame = 0;
+        const before = this.viewport.scrollTop;
+        if (drag.y < top) this.viewport.scrollTop -= 12;
+        else if (drag.y >= bottom) this.viewport.scrollTop += 12;
+        if (before !== this.viewport.scrollTop) this.extendRowDrag();
+      });
+    }
+  }
+
+  endRowDrag() {
+    if (this.rowDrag?.frame) cancelAnimationFrame(this.rowDrag.frame);
+    this.rowDrag = null;
+  }
+
+  updateSelectionDisplay() {
+    this.header.querySelector('[data-select-all]')?.setAttribute('aria-pressed', this.allRowsPressed());
+    for (const button of this.body.querySelectorAll('[data-select-row]')) {
+      const selected = String(this.selected.has(Number(button.dataset.selectRow)));
+      button.setAttribute('aria-pressed', selected);
+      button.closest('.db-grid-row').setAttribute('aria-selected', selected);
     }
     this.notifySelection();
   }
@@ -731,24 +802,14 @@ export class ResultGrid {
   }
 
   handleClick(event) {
+    // Pointer capture sends a final click to the viewport after a drag.
+    if (this.ignoreRowDragClick && event.detail) { this.ignoreRowDragClick = false; return; }
     const selectionCell = event.target.closest('.db-grid-selector');
     if (selectionCell) {
-      const checkbox = selectionCell.querySelector('[data-select-row], [data-select-all]');
-      if (!checkbox || checkbox.disabled) return;
-      // Native checkbox clicks are already toggled before click dispatch and
-      // emit change afterwards. The rest of the cell follows the same path
-      // explicitly, preserving Shift without dispatching a second click.
-      const direct = event.target === checkbox;
-      if (!direct) checkbox.checked = !checkbox.checked;
-      if (checkbox.matches('[data-select-row]')) {
-        const index = Number(checkbox.dataset.selectRow);
-        if (event.shiftKey) this.selected = selectRowRange(this.visibleOrder, this.selected, this.selectionAnchor, index, checkbox.checked);
-        else this.selectionAnchor = index;
-      }
-      if (!direct) {
-        checkbox.focus({ preventScroll: true });
-        this.handleSelection({ target: checkbox });
-      }
+      const button = selectionCell.querySelector('[data-select-row], [data-select-all]');
+      if (!button || button.disabled) return;
+      button.focus({ preventScroll: true });
+      this.selectRows(button.dataset.selectRow === undefined ? null : Number(button.dataset.selectRow), event);
       return;
     }
     const filter = event.target.closest('[data-filter-column]');
@@ -1319,7 +1380,9 @@ export class ResultGrid {
   openSelectedRowMenu(selector, event) {
     const row = selector.closest('[data-row-index]');
     if (!row) return;
-    const actions = this.selectedRowActions(Number(row.dataset.rowIndex));
+    const index = Number(row.dataset.rowIndex);
+    if (!this.selected.has(index)) this.selectRows(index);
+    const actions = this.selectedRowActions(index);
     if (!actions.length) return;
     event.preventDefault();
     event.stopPropagation();
@@ -1733,6 +1796,13 @@ export class ResultGrid {
       chip.title = `清除筛选：${label}`;
       chip.setAttribute('aria-label', chip.title);
       this.filterBar.append(chip);
+    }
+    if (!this.filterBar.hidden && this.onCopyFilterSql) {
+      const copy = element('button', 'quiet-btn', '复制查询 SQL');
+      copy.type = 'button';
+      copy.title = '按当前条件查询整张表，不含分页限制';
+      copy.addEventListener('click', () => this.onCopyFilterSql(this.filters, this.textFilter));
+      this.filterBar.append(copy);
     }
     const clear = element('button', 'quiet-btn', '清除全部');
     clear.type = 'button';
