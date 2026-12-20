@@ -60,7 +60,7 @@ body[data-theme="light"] {
   --app-surface: #ffffff;
   --app-panel: #eef2f9;
   --app-text: #182334;
-  --app-muted: #4b5b72;
+  --app-muted: #46566d;
   --control-border: #96a5bc;
   --app-border: #cfd8e6;
   --input-bg: #ffffff;
@@ -107,7 +107,8 @@ body[data-theme="light"] {
 
 /* Driver identity is independent of the theme accent and connection status. */
 body [data-driver="postgres"] { --driver-color: var(--driver-postgres); }
-body [data-driver="mysql"] { --driver-color: var(--driver-mysql); }
+body [data-driver="mysql"], body [data-driver="mariadb"] { --driver-color: var(--driver-mysql); }
+body [data-driver="sqlite"] { --driver-color: var(--driver-postgres); }
 body [data-driver="redis"] { --driver-color: var(--driver-redis); }
 body .connection-card .connection-driver-icon,
 body #objectTree .database-icon,

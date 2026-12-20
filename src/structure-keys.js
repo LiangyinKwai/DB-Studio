@@ -11,6 +11,16 @@ function namesInList(text, mysql) {
   return [...text.matchAll(new RegExp(name, 'gu'))].map(match => unwrap(match[0], quoteFor(mysql)));
 }
 
+// Only parse a plain list of columns. Recreating an expression, partial,
+// collated or descending index as a simple index would change its meaning.
+function sqliteIndex(source) {
+  const name = namePattern(false);
+  const match = new RegExp(`^CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:${name})\\s+ON\\s+(?:${name})\\s*\\(([\\s\\S]*)\\)\\s*;?$`, 'iu').exec(source.definition?.trim());
+  if (!match || Boolean(match[1]) !== Boolean(source.unique)) return null;
+  const columns = namesInList(match[2], false);
+  return columns ? { columns } : null;
+}
+
 function editableDefinition(source, kind, mysql) {
   const name = namePattern(mysql);
   const definition = String(source.definition || '').trim();
@@ -50,12 +60,15 @@ export function newStructureKey(kind) {
 
 export function structureKeyDrafts(details, columns, driver) {
   const mysql = driver === 'mysql';
+  const sqlite = driver === 'sqlite';
   const ownedIndexes = new Set(details.tableDdl?.constraintIndexes || []);
   for (const constraint of details.constraints || []) {
     if (['unique', 'exclusion'].includes(normalizeKind(constraint.kind))) ownedIndexes.add(constraint.name);
   }
   const draft = (source, kind, managed) => {
-    const parsed = managed ? null : editableDefinition(source, kind, mysql);
+    if (sqlite && !managed && (kind !== 'index' || /^sqlite_/i.test(source.name))) managed = 'constraint';
+    const parsed = managed ? null : sqlite ? sqliteIndex(source) : editableDefinition(source, kind, mysql);
+    if (sqlite && !parsed && !managed) managed = 'advanced';
     const row = { ...newStructureKey(kind), name: source.name, unique: Boolean(source.unique), ...parsed };
     row.columns = row.columns.map(name => columns.find(column => column.original?.name === name) || name);
     return {
@@ -89,7 +102,7 @@ export function structureKeyLabel(row) {
 
 export const foreignKeyActions = actions;
 
-export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpression }) {
+export function buildKeyChanges(details, columns, keys, { mysql, sqlite = false, q, validateExpression }) {
   const result = { dropClauses: [], addClauses: [], foreignKeys: [], dropIndexes: [], createIndexes: [], indexesChanged: 0, constraintsChanged: 0, keysDropped: 0 };
   if (!keys) return result;
   const table = `${q(details.schema)}.${q(details.name)}`;
@@ -104,7 +117,7 @@ export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpr
       changes.some(row => !row.removed && row.kind === 'foreign_key')) {
     throw new Error('MySQL 请分两次保存外键的移除和添加，避免一次修改只应用一部分');
   }
-  const normalizedName = name => mysql ? name.toLowerCase() : name;
+  const normalizedName = name => mysql || sqlite ? name.toLowerCase() : name;
   const occupiesIndexName = row => ['index', 'unique', 'primary_key'].includes(row.kind);
   for (const row of changes) {
     if (row.managed || (row.complex && !row.removed)) throw new Error('该定义含有高级选项，请在 SQL 编辑器中修改');
@@ -112,6 +125,7 @@ export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpr
     if (row.kind === 'index') result.indexesChanged++;
     else result.constraintsChanged++;
     if (original) {
+      if (sqlite && (original.kind !== 'index' || /^sqlite_/i.test(original.name))) throw new Error('SQLite 自动索引和已有约束不能直接修改');
       const oldName = q(original.name);
       if (original.kind === 'index' && !mysql) result.dropIndexes.push(`DROP INDEX ${q(details.schema)}.${oldName};`);
       else if (mysql && original.kind === 'primary_key') result.dropClauses.push('DROP PRIMARY KEY');
@@ -124,7 +138,8 @@ export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpr
     if (row.removed) continue;
     const name = mysql && row.kind === 'primary_key' ? 'PRIMARY' : row.name;
     if (!name.trim()) throw new Error(`请输入${structureKeyLabel(row)}名称`);
-    if (!mysql && new TextEncoder().encode(name).length > 63) throw new Error('索引和约束名称不能超过 63 字节');
+    if (sqlite && row.kind === 'index' && (/^sqlite_/i.test(name) || normalizedName(name) === normalizedName(details.name))) throw new Error('SQLite 索引名不能与表名相同或以 sqlite_ 开头');
+    if (!mysql && !sqlite && new TextEncoder().encode(name).length > 63) throw new Error('索引和约束名称不能超过 63 字节');
     const duplicate = rows.some(other => other !== row && !other.removed && normalizedName(other.name) === normalizedName(name) &&
       ((occupiesIndexName(row) && occupiesIndexName(other) && !other.managed) ||
        (row.kind !== 'index' && other.kind !== 'index' && (!mysql || other.kind === row.kind))));
@@ -144,6 +159,7 @@ export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpr
     if (row.kind === 'index') {
       const unique = row.unique ? 'UNIQUE ' : '';
       if (mysql) result.addClauses.push(`${unique}KEY ${identifier} (${fieldList})`);
+      else if (sqlite) result.createIndexes.push(`CREATE ${unique}INDEX ${q(details.schema)}.${identifier} ON ${q(details.name)} (${fieldList});`);
       else result.createIndexes.push(`CREATE ${unique}INDEX ${identifier} ON ${table} (${fieldList});`);
     } else if (row.kind === 'unique') {
       result.addClauses.push(mysql ? `UNIQUE KEY ${identifier} (${fieldList})` : `${constraint} UNIQUE (${fieldList})`);
@@ -152,7 +168,8 @@ export function buildKeyChanges(details, columns, keys, { mysql, q, validateExpr
     } else if (row.kind === 'foreign_key') {
       const referenced = namesInList(row.referenceColumns, mysql);
       if (!row.referenceTable.trim() || !referenced || referenced.length !== names.length) throw new Error(`请填写 ${name} 的引用表及等量的引用字段`);
-      const relation = `${q(row.referenceSchema.trim() ? row.referenceSchema : details.schema)}.${q(row.referenceTable)}`;
+      if (sqlite && row.referenceSchema && row.referenceSchema !== details.schema) throw new Error('SQLite 外键只能引用同一数据库中的表');
+      const relation = sqlite ? q(row.referenceTable) : `${q(row.referenceSchema.trim() ? row.referenceSchema : details.schema)}.${q(row.referenceTable)}`;
       const rule = (event, value) => {
         if (!value) return '';
         if (!actions.includes(value)) throw new Error('外键动作无效');

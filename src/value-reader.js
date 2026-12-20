@@ -2,7 +2,8 @@ import { EditorState, Compartment, Prec } from '@codemirror/state';
 import { EditorView, lineNumbers, keymap, drawSelection, highlightSpecialChars } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { json } from '@codemirror/lang-json';
-import { sql, MySQL, PostgreSQL } from '@codemirror/lang-sql';
+import { sql } from '@codemirror/lang-sql';
+import { sqlDialect } from './database-drivers.js';
 import { foldGutter, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, highlightSelectionMatches } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
@@ -69,7 +70,7 @@ export function createValueReader(parent, { label = '内容阅读器', showLineN
         EditorState.phrases.of({ Find: '查找', next: '下一处', previous: '上一处', all: '全选匹配', 'match case': '区分大小写', regexp: '正则', 'by word': '整词', close: '关闭查找' }),
         wrapping.of(wrap ? EditorView.lineWrapping : []), theme,
         ...(isJson ? [json(), foldGutter(), syntaxHighlighting(colors)] : []),
-        ...(['postgres', 'mysql'].includes(sqlDriver) ? [sql({ dialect: sqlDriver === 'mysql' ? MySQL : PostgreSQL }), syntaxHighlighting(colors)] : []),
+        ...(['postgres', 'mysql', 'sqlite'].includes(sqlDriver) ? [sql({ dialect: sqlDialect(sqlDriver) }), syntaxHighlighting(colors)] : []),
       ] });
       if (view) view.setState(state); else {
         view = new EditorView({ state, parent });

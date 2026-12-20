@@ -1,11 +1,12 @@
 import { buildPrimaryKeyPredicate, sqlTypedValueLiteral, validateCellDraft } from './cell-edit.js';
+import { sqliteImportFields, sqliteInserts, sqliteTarget, sqliteTransferLiteral, validateSqliteTypes } from './sqlite-transfer.js';
 import { parse as parseJson, stringify as stringifyJson, isLosslessNumber } from 'lossless-json';
 
 export const TRANSFER_FORMATS = ['sql', 'csv', 'json', 'txt', 'xlsx'];
 export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 10000;
 const MAX_COLUMNS = 512;
-const scalarText = value => value == null ? '' : value?.$dbStudio === 'mysql-binary' ? `0x${value.hex}` : typeof value === 'object' ? JSON.stringify(value) : String(value);
+const scalarText = value => value == null ? '' : ['mysql-binary', 'sqlite-binary'].includes(value?.$dbStudio) ? `0x${value.hex}` : typeof value === 'object' ? JSON.stringify(value) : String(value);
 const quote = (value, driver) => {
   if (typeof value !== 'string' || !value || value.includes('\0')) throw new Error('表名或字段名无效');
   const mark = driver === 'mysql' ? '`' : '"';
@@ -16,7 +17,7 @@ export function encodeDelimited({ columns, rows }, delimiter = ',') {
   const cell = (value, header = false) => {
     if (value == null && !header) return '\\N';
     const text = scalarText(value);
-    return text === '\\N' || /["\r\n]/.test(text) || text.includes(delimiter) ? `"${text.replaceAll('"', '""')}"` : text;
+    return (columns.length === 1 && text === '') || text === '\\N' || /["\r\n]/.test(text) || text.includes(delimiter) ? `"${text.replaceAll('"', '""')}"` : text;
   };
   return [columns.map(value => cell(value, true)).join(delimiter), ...rows.map(row => row.map(value => cell(value)).join(delimiter))].join('\r\n');
 }
@@ -25,7 +26,11 @@ export function decodeDelimited(source, delimiter = ',') {
   if (![',', '\t', ';'].includes(delimiter)) throw new Error('分隔符无效');
   const text = source.replace(/^\uFEFF/, '');
   const matrix = []; let row = [], value = '', quoted = false, inside = false, closed = false;
-  const finishCell = () => { row.push(!quoted && value === '\\N' ? null : value); value = ''; quoted = false; closed = false; };
+  const finishCell = () => {
+    if (row.length >= MAX_COLUMNS) throw new Error(`最多导入 ${MAX_COLUMNS} 列`);
+    row.push(!quoted && value === '\\N' ? null : value);
+    value = ''; quoted = false; closed = false;
+  };
   const finishRow = () => { finishCell(); matrix.push(row); row = []; if (matrix.length > MAX_IMPORT_ROWS + 1) throw new Error(`最多导入 ${MAX_IMPORT_ROWS} 行，请拆分文件`); };
   for (let index = 0; index < text.length; index++) {
     const ch = text[index];
@@ -62,9 +67,31 @@ function validateTable(data) {
 
 export function decodeJson(text) {
   const source = parseJson(text.replace(/^\uFEFF/, ''));
-  if (source && !Array.isArray(source) && Array.isArray(source.columns) && Array.isArray(source.rows)) return validateTable({ columns: source.columns, rows: source.rows.map(row => Array.isArray(row) ? row.map(jsonCell) : row) });
+  if (source && !Array.isArray(source) && Array.isArray(source.columns) && Array.isArray(source.rows)) {
+    const data = validateTable({ columns: source.columns, rows: source.rows });
+    if (source.sqliteTypes != null) {
+      data.sqliteTypes = source.sqliteTypes;
+      validateSqliteTypes(data);
+    }
+    data.rows = data.rows.map((row, i) => row.map((value, j) => {
+      if (data.sqliteTypes?.[i][j] === 'b' && value?.$dbStudio === 'sqlite-binary') {
+        if (typeof value.hex !== 'string') throw new Error(`第 ${i + 1} 行 SQLite BLOB 格式无效`);
+        return `0x${value.hex}`;
+      }
+      return jsonCell(value);
+    }));
+    return data;
+  }
   if (!Array.isArray(source) || !source.length || source.some(row => !row || typeof row !== 'object' || Array.isArray(row) || isLosslessNumber(row))) throw new Error('JSON 需要为对象数组，或包含 columns、rows 的表格对象');
-  const columns = [...new Set(source.flatMap(row => Object.keys(row)))];
+  if (source.length > MAX_IMPORT_ROWS) throw new Error(`最多导入 ${MAX_IMPORT_ROWS} 行，请拆分文件`);
+  const keys = new Set();
+  for (const row of source) {
+    for (const name of Object.keys(row)) {
+      keys.add(name);
+      if (keys.size > MAX_COLUMNS) throw new Error(`最多导入 ${MAX_COLUMNS} 列`);
+    }
+  }
+  const columns = [...keys];
   return validateTable({ columns, rows: source.map(row => columns.map(column => Object.hasOwn(row, column) ? jsonCell(row[column]) : undefined)) });
 }
 
@@ -114,14 +141,27 @@ export function autoMapColumns(source, fields) {
 }
 
 export function buildImportSql(data, mapping, table, driver = 'postgres', valueLiteral = sqlTypedValueLiteral) {
-  if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table.kind)) throw new Error('仅支持导入 PostgreSQL/MySQL 数据表');
+  return compileImport(data, mapping, table, driver, valueLiteral, false);
+}
+
+export function buildInspectionRows(data, mapping, table) {
+  return compileImport(data, mapping, table, 'sqlite', null, true);
+}
+
+function compileImport(data, mapping, table, driver, valueLiteral, individual) {
+  if (driver === 'sqlite') {
+    sqliteTarget(table);
+    validateTable(data);
+    if (!Array.isArray(mapping) || mapping.length !== data.columns.length) throw new Error('源列和目标字段映射不完整');
+  } else if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table.kind)) throw new Error('仅支持导入 PostgreSQL/MySQL/SQLite 数据表');
   if (!data.rows.length) throw new Error('文件没有可导入的数据行');
-  const fields = table.columns || [];
+  const fields = driver === 'sqlite' ? sqliteImportFields(table) : table.columns || [];
   const selected = mapping.map((name, index) => ({ field: fields.find(field => field.name === name), index, name })).filter(item => item.name);
   if (!selected.length) throw new Error('至少映射一个字段');
   if (new Set(selected.map(item => item.name)).size !== selected.length) throw new Error('多个源列不能映射到同一个目标字段');
   if (selected.some(item => !item.field || item.field.generated)) throw new Error('目标字段无效，生成列不能导入');
   for (const field of fields) if (required(field) && !selected.some(item => item.name === field.name)) throw new Error(`缺少必填字段：${field.name}`);
+  if (driver === 'sqlite') return sqliteInserts(data, selected, table, required, individual);
   const records = data.rows.map((row, index) => '(' + selected.map(({ field, index: column }) => {
     let value = row[column];
     if (value === undefined) { if (required(field)) throw new Error(`第 ${index + 1} 行缺少必填字段 ${field.name}`); return 'DEFAULT'; }
@@ -143,7 +183,11 @@ export function buildCopiedRowsSql(data, table, driver, operation) {
 }
 
 function buildSelectedRowsSql(data, table, driver, operation, valueLiteral) {
-  if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table?.kind)) throw new Error('需要能够识别来源的数据表');
+  if (driver === 'sqlite') {
+    sqliteTarget(table);
+    validateTable(data);
+    validateSqliteTypes(data);
+  } else if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table?.kind)) throw new Error('需要能够识别来源的数据表');
   if (!data.rows.length) throw new Error('请选择要复制的数据行');
   const fields = data.columns.map(name => {
     const field = table.columns.find(item => item.name === name);
@@ -165,11 +209,15 @@ function buildSelectedRowsSql(data, table, driver, operation, valueLiteral) {
     !primaryKeys.includes(field.name) && !field.generated &&
     !(driver === 'postgres' && field.identity && field.identityGeneration !== 'byDefault'));
   if (!updated.length) throw new Error('所选行没有可更新的非主键字段');
-  const qualified = `${quote(table.schema, driver)}.${quote(table.name, driver)}`;
-  const sql = data.rows.map(row => {
-    const where = buildPrimaryKeyPredicate({ primaryKeys, columns: data.columns, row, driver, keyTypes, valueLiteral });
-    const set = updated.map(({ field, index }) => `${quote(field.name, driver)} = ${valueLiteral(row[index], field.dataType, driver)}`);
-    return `UPDATE ${table.only && driver === 'postgres' ? 'ONLY ' : ''}${qualified}\nSET ${set.join(', ')}\nWHERE ${where};`;
+  const qualified = driver === 'sqlite' ? sqliteTarget(table) : `${quote(table.schema, driver)}.${quote(table.name, driver)}`;
+  const sql = data.rows.map((row, rowIndex) => {
+    const sqliteTypes = data.sqliteTypes?.[rowIndex];
+    const where = buildPrimaryKeyPredicate({ primaryKeys, columns: data.columns, row, driver, keyTypes, valueLiteral, sqliteTypes });
+    const set = updated.map(({ field, index }) => {
+      const literal = driver === 'sqlite' ? sqliteTransferLiteral(row[index], field, sqliteTypes?.[index]) : valueLiteral(row[index], field.dataType, driver);
+      return `${quote(field.name, driver)} = ${literal}`;
+    });
+    return `UPDATE ${driver === 'sqlite' ? 'OR ABORT ' : table.only && driver === 'postgres' ? 'ONLY ' : ''}${qualified}\nSET ${set.join(', ')}\nWHERE ${where};`;
   }).join('\n\n');
   if (new TextEncoder().encode(sql).length > 8 * 1024 * 1024) throw new Error('生成的 SQL 超过 8 MiB，请分批复制');
   return sql;
@@ -195,7 +243,11 @@ export async function createExport(data, format, { table, driver = 'postgres', t
     return { name, bytes: new Uint8Array(await workbook.xlsx.writeBuffer()), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
   }
   let contents;
-  if (format === 'json') contents = JSON.stringify({ format: 'db-studio', version: 1, columns: data.columns, rows: data.rows }, null, 2);
+  if (format === 'json') {
+    if (driver === 'sqlite') validateSqliteTypes(data);
+    contents = JSON.stringify({ format: 'db-studio', version: 1, columns: data.columns, rows: data.rows,
+      sqliteTypes: driver === 'sqlite' ? data.sqliteTypes : undefined }, null, 2);
+  }
   else if (format === 'sql') {
     if (!table) throw new Error('请从表数据页导出 INSERT SQL');
     // Export may intentionally contain only selected columns. Missing required

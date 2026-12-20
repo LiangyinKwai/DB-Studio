@@ -1,3 +1,5 @@
+import { sqliteMatch, sqliteValueLiteral } from './sqlite-edit.js';
+
 // Shared, DOM-free rules for inline and dialog editing. Values and primary keys
 // must come from the captured result, never the currently visible grid.
 export function cellColumnName(column) {
@@ -69,15 +71,17 @@ export function getCellEditCapability(tab, { column, columnIndex, rowIndex } = {
     return { editable: true, reason: '', allowNull: false, allowEmpty: true, dataType: '' };
   }
 
-  if (!['postgres', 'mysql'].includes(driver)) return deny('此数据库暂不支持单元格编辑');
+  if (!['postgres', 'mysql', 'sqlite'].includes(driver)) return deny('此数据库暂不支持单元格编辑');
   const browse = tab.browse || result.editTable;
   if (!browse || !['table', 'partitioned_table'].includes(browse.kind)) return deny(result.editReason || '查询结果需能确认原表、字段和完整主键后才能编辑');
   if (!validIdentifier(browse.schema) || !validIdentifier(browse.name) ||
       (browse.connectionId && browse.connectionId !== tab.connectionId)) return deny('无法确认当前表的执行位置');
+  if (driver === 'sqlite' && (!tab.browse || browse.schema !== 'main' || browse.kind !== 'table' || (browse.database && browse.database !== 'main'))) return deny('请从 main 数据表打开网格后再编辑');
   const metadata = Array.isArray(browse.columns) ? browse.columns.filter((item) => item.name === name) : [];
   if (metadata.length !== 1) return deny('请先加载完整表结构后再编辑');
   const field = metadata[0];
   if (driver === 'mysql' && /^(?:geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\b/i.test(field.dataType || '')) return deny('空间字段请使用 ST_GeomFromText 等 MySQL SQL 函数修改');
+  if (driver === 'sqlite' && result.sqliteTypes?.[rowIndex]?.length !== columns.length) return deny('结果缺少 SQLite 存储类型，请刷新数据');
   const primaryKeys = browse.primaryKeys;
   if (!Array.isArray(primaryKeys) || !primaryKeys.length) return deny('当前表没有主键，无法安全定位要更新的行');
   if (field.generated) return deny('生成字段由数据库维护，不可修改');
@@ -88,9 +92,13 @@ export function getCellEditCapability(tab, { column, columnIndex, rowIndex } = {
   }
   for (const key of primaryKeys) {
     const index = uniqueIndex(columns, key);
-    if (index < 0 || !safeTypedKey(row[index], browse.columns.find(field => field.name === key)?.dataType, driver)) return deny('结果缺少有效主键，无法安全定位要更新的行');
+    if (driver === 'sqlite') {
+      if (index < 0 || !browse.columns.some(field => field.name === key && field.primaryKey)) return deny('主键信息不完整，请刷新数据');
+      try { sqliteMatch(quoteIdentifier(key, driver), row[index], result.sqliteTypes?.[rowIndex]?.[index]); }
+      catch { return deny('缺少有效主键或存储类型，无法安全定位要更新的行'); }
+    } else if (index < 0 || !safeTypedKey(row[index], browse.columns.find(field => field.name === key)?.dataType, driver)) return deny('结果缺少有效主键，无法安全定位要更新的行');
   }
-  return { editable: true, reason: '', allowNull: !primaryKeys.includes(name) && !field.primaryKey && field.nullable === true, allowEmpty: emptyTextType(field.dataType), dataType: field.dataType || '' };
+  return { editable: true, reason: '', allowNull: !primaryKeys.includes(name) && !field.primaryKey && field.nullable === true, allowEmpty: emptyTextType(field.dataType) || (driver === 'sqlite' && result.sqliteTypes?.[rowIndex]?.[columnIndex] === 't'), dataType: field.dataType || '' };
 }
 
 export function validateCellDraft(value, { dataType = '', allowNull = false } = {}) {
@@ -116,6 +124,7 @@ export function quoteIdentifier(value, driver) {
 }
 
 export function sqlValueLiteral(value, driver = 'postgres', { readable = false } = {}) {
+  if (driver === 'sqlite') return sqliteValueLiteral(value);
   if (!['postgres', 'mysql'].includes(driver)) throw new Error('此数据库暂不支持数据写入');
   if (value === null) return 'NULL';
   if (typeof value === 'number' || typeof value === 'boolean') {
@@ -143,6 +152,7 @@ export function sqlValueLiteral(value, driver = 'postgres', { readable = false }
 }
 
 export function sqlTypedValueLiteral(value, dataType = '', driver = 'postgres', options) {
+  if (driver === 'sqlite') return sqliteValueLiteral(value, dataType, options?.storage);
   if (options?.readable && typeof value === 'string' && exactDecimalText.test(value) &&
       (driver === 'mysql' ? mysqlExactNumericType.test(dataType) : driver === 'postgres' && postgresExactNumericType.test(dataType))) {
     return value;
@@ -174,7 +184,7 @@ export function sqlTypedValueLiteral(value, dataType = '', driver = 'postgres', 
   return sqlValueLiteral(value, driver, options);
 }
 
-export function buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, keyTypes = {}, valueLiteral = sqlTypedValueLiteral }) {
+export function buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, sqliteTypes, keyTypes = {}, valueLiteral = sqlTypedValueLiteral }) {
   const q = (identifier) => quoteIdentifier(identifier, driver);
   if (!Array.isArray(columns) || !Array.isArray(row) || columns.length !== row.length) throw new Error('结果字段和行数据不完整');
   const names = columns.map(cellColumnName);
@@ -184,6 +194,7 @@ export function buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, ke
   return primaryKeys.map((key) => {
     q(key);
     const index = uniqueIndex(names, key);
+    if (driver === 'sqlite' && index >= 0) return sqliteMatch(q(key), row[index], sqliteTypes?.[index]);
     if (index < 0 || !safeTypedKey(row[index], keyTypes[key], driver)) throw new Error('结果缺少有效主键，无法安全定位要更新的行');
     const original = row[index];
     // A MySQL string-to-number comparison can round BIGINT or DECIMAL keys.
@@ -193,14 +204,21 @@ export function buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, ke
   }).join(' AND ');
 }
 
-export function buildCellUpdateSql({ schema, name, only = false, column, primaryKeys, columns, row, value, driver = 'postgres', dataType, capability, keyTypes = {} } = {}) {
-  if (!['postgres', 'mysql'].includes(driver)) throw new Error('此数据库暂不支持单元格编辑');
+export function buildCellUpdateSql({ schema, name, only = false, column, primaryKeys, columns, row, value, driver = 'postgres', dataType, capability, sqliteTypes, keyTypes = {} } = {}) {
+  if (!['postgres', 'mysql', 'sqlite'].includes(driver)) throw new Error('此数据库暂不支持单元格编辑');
   if (value !== null && typeof value !== 'string') throw new Error('单元格内容必须为文本或 NULL');
   const q = (identifier) => quoteIdentifier(identifier, driver);
   const table = `${q(schema)}.${q(name)}`;
   q(column);
-  const predicate = buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, keyTypes });
-  if (uniqueIndex(columns.map(cellColumnName), column) < 0) throw new Error('结果中缺少唯一对应的待编辑字段');
+  let predicate = buildPrimaryKeyPredicate({ primaryKeys, columns, row, driver, keyTypes, sqliteTypes });
+  const index = uniqueIndex(columns.map(cellColumnName), column);
+  if (index < 0) throw new Error('结果中缺少唯一对应的待编辑字段');
   if (primaryKeys.includes(column) && value === null) throw new Error('主键不能设为 NULL');
+  if (driver === 'sqlite') {
+    if (schema !== 'main') throw new Error('SQLite 仅支持 main 数据表');
+    if (!primaryKeys.includes(column)) predicate += ` AND ${sqliteMatch(q(column), row[index], sqliteTypes?.[index], { allowNull: true })}`;
+    const literal = sqliteValueLiteral(value, dataType || capability?.dataType, sqliteTypes?.[index]);
+    return `UPDATE OR ABORT ${table} SET ${q(column)} = ${literal} WHERE ${predicate} RETURNING *;`;
+  }
   return `UPDATE ${only && driver === 'postgres' ? 'ONLY ' : ''}${table} SET ${q(column)} = ${sqlTypedValueLiteral(value, dataType || capability?.dataType, driver)} WHERE ${predicate};`;
 }

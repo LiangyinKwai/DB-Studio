@@ -1,3 +1,4 @@
+import { connectionEndpoint, driverName } from './database-drivers.js';
 import { createConnectionGroupStore } from './connection-groups.js';
 
 const escape = value => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -15,8 +16,8 @@ export function createConnectionGroups({ list, button, getProfiles, onChange, on
   }
   function renderMembers(focusId) {
     const query = search.value.trim().toLowerCase();
-    const profiles = getProfiles().filter(p => `${p.name} ${p.host} ${p.driver}`.toLowerCase().includes(query));
-    members.innerHTML = profiles.length ? profiles.map(p => `<label class="connection-group-member"><span><strong>${escape(p.name)}</strong><small>${escape(p.host)} · ${escape(p.driver || 'postgres')}</small></span><select data-group-connection="${escape(p.id)}" aria-label="${escape(p.name)}的分组">${options(store.groupFor(p.id))}</select></label>`).join('') : '<p class="connection-group-empty">没有匹配的连接</p>';
+    const profiles = getProfiles().filter(p => `${p.name} ${connectionEndpoint(p)} ${driverName(p)}`.toLowerCase().includes(query));
+    members.innerHTML = profiles.length ? profiles.map(p => `<label class="connection-group-member"><span><strong>${escape(p.name)}</strong><small>${escape(connectionEndpoint(p))} · ${escape(driverName(p))}</small></span><select data-group-connection="${escape(p.id)}" aria-label="${escape(p.name)}的分组">${options(store.groupFor(p.id))}</select></label>`).join('') : '<p class="connection-group-empty">没有匹配的连接</p>';
     if (focusId) [...members.querySelectorAll('select')].find(select => select.dataset.groupConnection === focusId)?.focus();
   }
   function renderSettings() {

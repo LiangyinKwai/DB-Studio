@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, revealObject } from "./playwright-import.mjs";
+import { chromium, revealObject, selectPostgresTarget } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
 
 // Fixture data verifies visual states, not database runtime behavior.
@@ -28,8 +28,16 @@ await context.addInitScript(() => {
   window.__DB_STUDIO_FIXTURE__ = true;
   window.__TAURI__ = { core: { invoke: (...args) => window.__FIXTURE_INVOKE__(...args) } };
 });
-await context.exposeFunction("__FIXTURE_INVOKE__", fixture.invoke);
+await context.exposeFunction("__FIXTURE_INVOKE__", async (command, args) => {
+  // MySQL exposes its objects directly under the database.
+  if (args?.connectionId === "mysql-local" && command === "get_schema_objects") {
+    const objects = await fixture.invoke(command, { ...args, schemaName: "public" });
+    return objects.map(item => ({ ...item, id: `${args.database}.${item.name}`, schema: args.database }));
+  }
+  return fixture.invoke(command, args);
+});
 const page = await context.newPage();
+page.setDefaultTimeout(8000);
 const failures = [];
 const measurements = [];
 page.on("pageerror", (error) => failures.push(error.message));
@@ -47,6 +55,11 @@ async function measure(selector, label, minRatio = 4.5) {
     const node = document.querySelector(selector);
     if (!node) throw new Error(`missing ${selector}`);
     const rgba = (value) => {
+      // Computed color-mix() values use normalized sRGB channels.
+      if (value.startsWith("color(srgb ")) {
+        const [r, g, b, a = 1] = value.slice(11, -1).split(/\s+(?:\/\s+)?/).map(Number);
+        return [r * 255, g * 255, b * 255, a];
+      }
       const values = value.match(/[\d.]+/g)?.map(Number) || [0, 0, 0, 0];
       return [values[0], values[1], values[2], values[3] ?? 1];
     };
@@ -67,6 +80,17 @@ async function measure(selector, label, minRatio = 4.5) {
   return result.color;
 }
 
+async function tokenColor(selector, token) {
+  return page.locator(selector).first().evaluate((el, token) => {
+    const sample = document.createElement('span');
+    sample.style.color = `var(${token})`;
+    el.append(sample);
+    const color = getComputedStyle(sample).color;
+    sample.remove();
+    return color;
+  }, token);
+}
+
 async function verifyVisibilityPicker(theme, kind) {
   const database = kind === "database";
   const modal = database ? "#databaseModal" : "#schemaModal";
@@ -75,7 +99,7 @@ async function verifyVisibilityPicker(theme, kind) {
     // Query completion loads its own catalog; the object tree is lazy-loaded.
     if (!database) {
       const treeDatabase = page.locator(".tree-database[data-database='app']");
-      if (await treeDatabase.getAttribute("open") === null) await treeDatabase.locator(":scope > summary").click();
+      if (await treeDatabase.getAttribute("open") === null) await treeDatabase.locator(":scope > summary > [data-tree-toggle]").click();
       await treeDatabase.locator(".tree-schema").first().waitFor();
     }
     await page.locator(database ? "[data-display-databases]" : "[data-display-schemas='app']").click();
@@ -135,24 +159,24 @@ try {
         await page.locator(`#objectTree[data-driver='${driver}']`).waitFor();
         const db = driver === "redis" ? `.redis-database[data-redis-db='${database}']` : `.tree-database[data-database='${database}']`;
         await page.locator(db).waitFor();
-        if (await page.locator(db).getAttribute("open") === null) await page.locator(`${db} > summary`).click();
+        if (await page.locator(db).getAttribute("open") === null) await page.locator(`${db} > summary > [data-tree-toggle]`).click();
         const cardColor = await measure(`[data-connection-id='${id}'] .connection-driver-icon`, `${driver} card icon`, 3);
         await page.locator(".tree-root").click();
         await measure(".tree-root.selected > span:nth-child(2)", `${driver} selected instance text`);
         await measure(".tree-root.selected small", `${driver} selected instance count`);
         await page.locator(`${db} > summary`).click({ button: "right" });
         await page.keyboard.press("Escape");
-        for (const [selector, label] of [[".tree-root .driver-tree-icon", "root"], [`${db} > summary .database-icon`, "DB"]]) {
-          expect(await measure(selector, `${driver} ${label} icon`, 3) === cardColor, `${driver} ${label} and card colors differ`);
-        }
-        await measure(`${db} > summary > span:nth-child(2)`, `${driver} DB text`);
+        const databaseColor = driver === "redis" ? cardColor : await tokenColor(db, "--catalog-namespace");
+        expect(await measure(".tree-root .driver-tree-icon", `${driver} root icon`, 3) === cardColor, `${driver} root and card colors differ`);
+        expect(await measure(`${db} > summary .database-icon`, `${driver} database icon`, 3) === databaseColor, `${driver} database color differs`);
+        await measure(`${db} > summary .tree-label`, `${driver} DB text`);
         await measure(`${db} > summary .count`, `${driver} DB count`);
         await page.locator(`${db} > summary`).hover();
-        await measure(`${db} > summary > span:nth-child(2)`, `${driver} DB hover text`);
-        expect(await measure(`${db} .database-icon`, `${driver} DB hover icon`, 3) === cardColor, `${driver} hover changed identity color`);
+        await measure(`${db} > summary .tree-label`, `${driver} DB hover text`);
+        expect(await measure(`${db} .database-icon`, `${driver} DB hover icon`, 3) === databaseColor, `${driver} hover changed database color`);
         if (driver === "redis") {
           await page.locator(".redis-key-object").first().waitFor();
-          expect(await measure(".redis-key-icon", "Redis key icon", 3) === cardColor, "Redis key and root colors differ");
+          expect(await measure(".redis-key-icon", "Redis type badge") === await tokenColor(".redis-key-icon", "--redis-type-color"), "Redis type badge color differs");
           await measure(".redis-key-object .object-main", "Redis key text");
           await page.locator(".redis-key-object .object-main").first().hover();
           await measure(".redis-key-object .object-main", "Redis key hover text");
@@ -161,27 +185,32 @@ try {
           await page.locator("#redisDatabaseContextMenu [data-redis-database-context-action='console']").click();
           await page.locator("#redisConsolePanel").waitFor();
           expect(await page.locator(".query-tab").count() === 0, "Redis console opened an unnecessary query tab");
-          await measure("#redisConsolePrompt", "Redis console prompt", 3);
-          expect(await measure("#redisConsolePrompt", "Redis console identity", 3) === cardColor, "Redis console and root colors differ");
-          await page.locator("#redisConsoleInput").fill("PING");
-          await page.locator("#redisConsoleInput").press("Enter");
-          await page.locator(".redis-console-result").waitFor();
-          await measure(".redis-console-command > span:last-child", "Redis command text");
-          await measure(".redis-console-result", "Redis console output");
+          await measure("#redisConsoleConnection", "Redis console connection");
+          expect(await measure(".redis-workspace-mark", "Redis console identity", 3) === cardColor, "Redis console and root colors differ");
+          await page.locator("#redisCommandEditor .cm-content").click();
+          await page.keyboard.press("ControlOrMeta+a");
+          await page.keyboard.insertText("PING");
+          await page.locator("#redisConsoleRun").click();
+          await page.locator(".redis-console-result:visible").first().waitFor();
+          await measure(".redis-console-command", "Redis command text");
+          await measure('.redis-console-entry:has([aria-expanded="true"]) .redis-console-result', "Redis console output");
           await page.screenshot({ path: resolve(evidence, `${theme}-console.png`), fullPage: true });
           await page.locator("#closeRedisConsole").click();
           await page.locator(`#objectTree[data-driver='redis']`).waitFor();
         } else {
-          const schema = `${db} .tree-schema[data-schema='public']`;
+          const schema = driver === "mysql" ? db : `${db} .tree-schema[data-schema='public']`;
           await page.locator(schema).waitFor();
-          if (await page.locator(schema).getAttribute("open") === null) await page.locator(`${schema} > summary`).click();
-          await revealObject(page.locator(`${schema} .tree-object`).first());
-          await measure(`${schema} > summary > span:nth-child(2)`, `${driver} schema text`);
-          await page.locator(`${schema} > summary`).hover();
-          await measure(`${schema} > summary > span:nth-child(2)`, `${driver} schema hover text`);
-          expect(await measure(`${schema} .schema-icon`, `${driver} schema icon`, 3) === cardColor, `${driver} schema color differs`);
-          expect(await measure(`${schema} .object-kind-icon`, `${driver} object icon`, 3) === cardColor, `${driver} object color differs`);
-          await measure(`${schema} .category-summary > span:nth-child(2)`, `${driver} category text`);
+          if (driver === "postgres") {
+            if (await page.locator(schema).getAttribute("open") === null) await page.locator(`${schema} > summary > [data-tree-toggle]`).click();
+            await measure(`${schema} > summary .tree-label`, `${driver} schema text`);
+            await page.locator(`${schema} > summary`).hover();
+            await measure(`${schema} > summary .tree-label`, `${driver} schema hover text`);
+            expect(await measure(`${schema} .schema-icon`, `${driver} schema icon`, 3) === databaseColor, `${driver} schema color differs`);
+          }
+          await revealObject(page.locator(`${schema} .tree-object[data-kind='table']`).first());
+          const tableIcon = `${schema} .object-kind-icon[data-catalog-icon="table"]`;
+          expect(await measure(tableIcon, `${driver} object icon`, 3) === await tokenColor(tableIcon, "--catalog-data"), `${driver} table color differs`);
+          await measure(`${schema} .category-summary > .tree-label`, `${driver} category text`);
           await measure(`${schema} .category-summary .count`, `${driver} category count`);
           await page.locator(`${schema} .object-main`).first().hover();
           await measure(`${schema} .object-main`, `${driver} object hover text`);
@@ -195,7 +224,7 @@ try {
     }
 
     try {
-      for (const id of ["themeButton", "resetLayout"]) {
+      for (const id of ["themeButton", "resetLayout", "aiSettings"]) {
         await measure(`#${id}`, `${id} text`);
         await page.locator(`#${id}`).hover();
         await measure(`#${id}`, `${id} hover text`);
@@ -214,6 +243,7 @@ try {
       await page.locator("[data-connection-id='conn-dev']").click();
       await page.locator(".tree-database[data-database='app']").waitFor();
       await page.locator("#addQueryTab").click();
+      await selectPostgresTarget(page, "app", "public");
       await page.locator("#sqlEditor .cm-content").click();
       await page.keyboard.type("SELECT 'readable', 123 /* theme check */");
       const syntaxColors = await page.locator(".cm-line span").evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).color));
@@ -241,7 +271,7 @@ try {
       await page.locator("#runQuery").click();
       await page.locator(".db-grid-cell").first().waitFor();
       await measure(".db-grid-cell", "result cell text");
-      await page.locator(".db-grid-row input").first().check();
+      await page.locator(".db-grid-row .db-grid-row-number").first().click();
       await measure(".db-grid-row[aria-selected='true'] .db-grid-cell", "selected row text");
       await page.locator(".db-grid-row[aria-selected='true'] .db-grid-cell").first().hover();
       await measure(".db-grid-row[aria-selected='true'] .db-grid-cell", "selected row hover text");

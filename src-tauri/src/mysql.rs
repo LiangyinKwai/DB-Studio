@@ -329,6 +329,8 @@ pub async fn execute_read_only_with_source(
             columns,
             row_count: rows.len(),
             rows,
+            sqlite_types: None,
+            sqlite_schema_changed: None,
             edit_source,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             truncated: truncated_reason.is_some(),
@@ -355,6 +357,7 @@ pub async fn execute_read_only_with_source(
     }
 }
 
+#[cfg(test)]
 pub async fn execute_write(
     pool: &Pool,
     sql: &str,
@@ -379,6 +382,7 @@ pub async fn execute_write_with_mode(
     execute_write_plan(&mut conn, sql, query_id, started, false, expected_no_backslash_escapes, single_statement).await
 }
 
+#[cfg(test)]
 pub async fn execute_write_conn(conn: &mut mysql_async::Conn, sql: &str, query_id: &str, started: Instant) -> Result<QueryResponse, String> {
     execute_write_plan(conn, sql, query_id, started, false, None, false).await
 }
@@ -589,9 +593,10 @@ mod tests {
         let profile = ConnectionProfile {
             id: "isolated-comments".into(), name: "isolated comments".into(), driver: "mysql".into(),
             host: "127.0.0.1".into(), port, database: String::new(), user: "root".into(),
-            ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None,
+            ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, sqlite_path: None,
         };
-        let pool = connect(&profile, "").unwrap();
+        let password = std::env::var("DB_STUDIO_MYSQL_COMMENT_PASSWORD").unwrap_or_default();
+        let pool = connect(&profile, &password).unwrap();
         let mut conn = pool.get_conn().await.unwrap();
         let (version, charset): (String, String) = conn.query_first("SELECT VERSION(), @@character_set_system").await.unwrap().unwrap();
         println!("MySQL comment contract: server={version}, metadata charset={charset}");
@@ -639,7 +644,7 @@ mod tests {
                 id: "test".into(), name: "test".into(), driver: "mysql".into(),
                 host: "localhost".into(), port: 3306, database: database.into(),
                 user: "test".into(), ssl_mode: "disable".into(), tls,
-                redis_db: None, redis_ca_cert_path: None,
+                redis_db: None, redis_ca_cert_path: None, sqlite_path: None,
             };
             let options = mysql_async::Opts::from(connection_options(&profile, "").unwrap());
             let pool = options.pool_opts();
@@ -911,6 +916,7 @@ pub async fn load_object_details(
         }
         let event = if table_kind == "event" { Some(load_event_details(&mut conn, schema, name).await?) } else { None };
         return Ok(ObjectDetails {
+            sqlite_schema_version: None,
             id: object_id.to_string(), schema: schema.into(), name: name.into(),
             qualified_name: format!("{schema}.{name}"), kind: table_kind,
             owner: None, comment: None, columns: vec![], indexes: vec![], constraints: vec![],
@@ -1029,6 +1035,7 @@ pub async fn load_object_details(
         }
     }
     Ok(ObjectDetails {
+        sqlite_schema_version: None,
         id: object_id.to_string(),
         schema: schema.to_string(),
         name: name.to_string(),

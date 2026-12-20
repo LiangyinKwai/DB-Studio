@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="src/column-navigator.css" />
     <link rel="stylesheet" href="src/scrollbars.css" />
     <link rel="stylesheet" href="src/selection.css" />
+    <link rel="stylesheet" href="src/ai.css" />
   </head>
   <body>
     <div class="app-shell" id="appShell">
@@ -34,6 +35,7 @@
           <button class="command-trigger" id="openCommands" type="button" title="快速操作 (⌘ P)" aria-label="快速操作">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>快速操作</span><kbd>⌘ P</kbd>
           </button>
+          <button type="button" id="aiSettings" class="secondary-btn ai-settings-trigger" aria-haspopup="dialog" title="AI 模型设置">AI 模型</button>
           <div class="theme-picker" id="themePicker">
             <button class="theme-button" id="themeButton" type="button" aria-expanded="false" aria-controls="themeMenu" title="选择界面主题">
               <span class="theme-swatch theme-system" id="themeButtonSwatch" aria-hidden="true"></span><span id="themeButtonLabel">跟随系统</span><span class="theme-chevron" aria-hidden="true"></span>
@@ -277,6 +279,7 @@
                   hidden
                 ></div>
                 <div id="messagePanel" class="query-output scroll-area" role="tabpanel" aria-labelledby="messageTab" tabindex="0" hidden>
+                  <nav id="summaryPager" aria-label="执行摘要分页" hidden></nav>
                   <table class="query-summary" id="executionSummary" aria-label="执行摘要" hidden>
                     <colgroup><col class="summary-index"><col><col class="summary-time"><col class="summary-status"><col class="summary-result"></colgroup>
                     <thead><tr><th scope="col">#</th><th scope="col">SQL</th><th scope="col">耗时</th><th scope="col">状态</th><th scope="col">结果</th></tr></thead>
@@ -368,7 +371,20 @@
                 <button class="driver-option" type="button" role="option" data-driver="mysql" aria-selected="false">
                   <span class="driver-picker-icon" aria-hidden="true">M</span><span><strong>MySQL</strong><small>关系型数据库</small></span><span class="driver-choice-check" aria-hidden="true">✓</span>
                 </button>
+                <button class="driver-option" type="button" role="option" data-driver="mariadb" aria-selected="false">
+                  <span class="driver-picker-icon" aria-hidden="true">Ma</span><span><strong>MariaDB</strong><small>MySQL 兼容协议</small></span><span class="driver-choice-check" aria-hidden="true">✓</span>
+                </button>
+                <button class="driver-option" type="button" role="option" data-driver="sqlite" aria-selected="false">
+                  <span class="driver-picker-icon" aria-hidden="true">S</span><span><strong>SQLite</strong><small>本地数据库文件</small></span><span class="driver-choice-check" aria-hidden="true">✓</span>
+                </button>
               </div>
+            </div>
+          </div>
+          <div id="sqliteFileField" hidden>
+            <label for="sqliteFile">SQLite 数据库文件</label>
+            <div class="sqlite-file-row">
+              <input id="sqliteFile" spellcheck="false" placeholder="选择文件或输入绝对路径" />
+              <button class="secondary-btn" id="chooseSqliteFile" type="button">选择文件…</button>
             </div>
           </div>
           <div class="form-grid host-grid">
@@ -499,6 +515,7 @@
         </div>
         <div class="dialog-actions">
           <span class="toolbar-spacer"></span>
+          <button class="secondary-btn" type="button" id="repairExecution" hidden>AI 修复</button>
           <button class="secondary-btn" type="button" id="copyExecutionError" hidden>复制错误</button>
           <button class="secondary-btn" type="button" id="copyExecutionSql">复制 SQL</button>
           <button class="primary-btn" id="closeExecutionDetails" type="submit" autofocus>关闭</button>
@@ -674,6 +691,8 @@
       <p class="form-note">方向键切换需先聚焦查询标签。Windows / Linux 使用 Ctrl 代替 ⌘。</p>
     </dialog>
     <div class="context-menu result-more-menu" id="resultMoreMenu" role="menu" aria-label="导出与复制" hidden>
+      <button id="exportWholeTable" type="button" role="menuitem" hidden disabled>导出整表…</button>
+      <div class="context-menu-divider" id="exportScopeDivider" role="separator" hidden></div>
       <button type="button" role="menuitem" data-export-format="sql">导出 SQL</button>
       <button id="exportResults" type="button" role="menuitem" data-export-format="csv" disabled>导出 CSV</button>
       <button type="button" role="menuitem" data-export-format="json">导出 JSON</button>
@@ -689,6 +708,24 @@
       <button type="button" role="menuitem" data-import-format="txt">导入 TXT…</button>
       <button type="button" role="menuitem" data-import-format="xlsx">导入 XLSX…</button>
     </div>
+    <dialog class="sqlite-export-dialog" id="wholeTableModal" aria-labelledby="wholeTableTitle">
+      <form method="dialog">
+        <div class="dialog-header"><h2 id="wholeTableTitle">导出 SQLite 整表</h2></div>
+        <p id="wholeTableTarget"></p>
+        <label>文件格式
+          <select id="wholeTableFormat">
+            <option value="csv">CSV</option><option value="json">JSON</option><option value="txt">TXT</option>
+            <option value="xlsx">XLSX</option><option value="sql">SQL · INSERT</option>
+          </select>
+        </label>
+        <p class="form-note">导出全部行和列，忽略当前分页、筛选与选区。最多 10,000 行、8 MiB 查询结果。超出限制时不会保存残缺文件。</p>
+        <p class="form-note" id="wholeTableTransaction" hidden>当前事务尚未提交，导出内容包含当前事务中的写入。</p>
+        <div class="dialog-actions">
+          <button type="submit" class="secondary-btn" value="cancel">取消</button>
+          <button type="submit" class="primary-btn" value="export">导出整表</button>
+        </div>
+      </form>
+    </dialog>
     <input id="tableImportFile" type="file" accept=".sql,.csv,.json,.txt,.xlsx" hidden />
     <div class="page-jump-panel" id="pageJumpPanel" role="dialog" aria-labelledby="pageJumpTitle" hidden>
       <form id="pageJumpForm" class="page-jump" novalidate>

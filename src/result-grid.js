@@ -27,7 +27,7 @@ function columnDataType(column) {
 
 export function formatCellValue(value) {
   if (value === null || value === undefined) return 'NULL';
-  if (value && typeof value === 'object' && value.$dbStudio === 'mysql-binary' && typeof value.hex === 'string') return `0x${value.hex}`;
+  if (value && typeof value === 'object' && ['mysql-binary', 'sqlite-binary'].includes(value.$dbStudio) && typeof value.hex === 'string') return `0x${value.hex}`;
   if (typeof value === 'object') {
     try { return JSON.stringify(value); } catch { return String(value); }
   }
@@ -435,12 +435,18 @@ export class ResultGrid {
     this.updateFooter();
   }
 
-  getSelectedData() {
+  getSelectedData(sqliteTypes) {
     const order = this.selected.size ? this.visibleOrder.filter((index) => this.selected.has(index)) : this.visibleOrder;
     const selectedColumns = [...(this.selectedColumns || [])].sort((a, b) => a - b);
-    return selectedColumns.length
+    const data = selectedColumns.length
       ? { columns: selectedColumns.map(index => this.columns[index]), rows: order.map(index => selectedColumns.map(column => this.rows[index][column])) }
       : { columns: this.columns, rows: order.map((index) => this.rows[index]) };
+    if (sqliteTypes) {
+      data.sqliteTypes = order.map(index => selectedColumns.length
+        ? selectedColumns.map(column => sqliteTypes[index]?.[column]).join("")
+        : sqliteTypes[index]);
+    }
+    return data;
   }
 
   getSelectedRows() {

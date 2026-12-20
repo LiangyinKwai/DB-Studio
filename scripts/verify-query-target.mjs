@@ -88,7 +88,7 @@ try {
   await page.locator(".tree-schema[data-database='app'][data-schema='public']").waitFor();
   await page.locator("#objectSearch").fill("orders");
   const firstTable = page.locator("[data-object-id='public.orders'] .object-main");
-  const browseStatement = 'SELECT *\nFROM "public"."orders"\nLIMIT 501 OFFSET 0;';
+  const browseStatement = 'SELECT *\nFROM "public"."orders"\nORDER BY "id"\nLIMIT 501 OFFSET 0;';
   const readsBeforeFirstTable = fixture.callsFor("execute_query").length;
   await firstTable.dblclick();
   await until(async () => fixture.callsFor("execute_query").length > readsBeforeFirstTable ||

@@ -145,7 +145,9 @@ export function createStructureKeyEditor(rows, columns, driver, category, onChan
         const refSchema = textField('referenceSchema', driver === 'mysql' ? '引用数据库' : '引用 Schema', '当前命名空间');
         const refTable = textField('referenceTable', '引用表');
         const refColumns = textField('referenceColumns', '引用字段（逗号分隔）', '例如 id, code');
-        const references = [refSchema.field, refTable.field, refColumns.field];
+        refSchema.field.hidden = driver === 'sqlite';
+        const references = [refTable.field, refColumns.field];
+        if (driver !== 'sqlite') references.push(refSchema.field);
         for (const [property, heading] of [['onDelete', '删除时'], ['onUpdate', '更新时']]) {
           const action = node('select');
           options(action, [['', '数据库默认'], ...foreignKeyActions.map(value => [value, value])]);
@@ -169,7 +171,7 @@ export function createStructureKeyEditor(rows, columns, driver, category, onChan
       }
     }
     if (!writable) {
-      const reason = row.managed === 'primary' ? '请在约束页修改主键。'
+      const reason = row.managed === 'primary' ? driver === 'sqlite' ? '此索引由 SQLite 主键维护。' : '请在约束页修改主键。'
         : row.managed === 'constraint' ? '此索引由约束维护。'
         : mysqlForeignKey ? '替换 MySQL 外键需要分别保存添加和删除。'
         : '此定义包含高级选项，可在 SQL 编辑器中修改。';

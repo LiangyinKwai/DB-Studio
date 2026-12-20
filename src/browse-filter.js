@@ -28,14 +28,14 @@ export function browseFilterSql(browse, driver, columns, filters, search = '') {
   // Substring searches treat % and _ literally, just like the grid.
   const contains = (text, value) => driver === 'mysql'
     ? `LOCATE(LOWER(${literal(value)}), LOWER(${text})) > 0`
-    : `STRPOS(LOWER(${text}), LOWER(${literal(value)})) > 0`;
+    : `${driver === "sqlite" ? "INSTR" : "STRPOS"}(LOWER(${text}), LOWER(${literal(value)})) > 0`;
   const conditions = filters.map(({ column, operator, value }) => {
     const { id, text, type } = fields[column];
     switch (operator) {
       case 'isNull': return `${id} IS NULL`;
       case 'notNull': return `${id} IS NOT NULL`;
-      case 'empty': return `CHAR_LENGTH(${text}) = 0`;
-      case 'notEmpty': return `CHAR_LENGTH(${text}) > 0`;
+      case 'empty': return `${driver === "sqlite" ? "LENGTH" : "CHAR_LENGTH"}(${text}) = 0`;
+      case 'notEmpty': return `${driver === "sqlite" ? "LENGTH" : "CHAR_LENGTH"}(${text}) > 0`;
       case 'contains': return contains(text, value);
       case 'notContains': return `NOT (${contains(text, value)})`;
     }
@@ -53,4 +53,15 @@ export function browseFilterSql(browse, driver, columns, filters, search = '') {
   }
   if (!conditions.length) throw new Error('没有可复制的筛选条件');
   return `SELECT *\nFROM ${quote(browse.schema)}.${quote(browse.name)}\nWHERE ${conditions.join('\n  AND ')};`;
+}
+
+// Order by every primary-key field. A partial composite key still permits ties.
+export function tablePageSql({ schema, name, page, pageSize, primaryKeys }, driver) {
+  if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(pageSize) ||
+      pageSize < 1 || pageSize >= 1000 || !Number.isSafeInteger(page * pageSize)) {
+    throw new Error("分页范围无效");
+  }
+  const quote = field => quoteIdentifier(field, driver);
+  const order = primaryKeys?.length ? `\nORDER BY ${primaryKeys.map(quote).join(", ")}` : "";
+  return `SELECT *\nFROM ${quote(schema)}.${quote(name)}${order}\nLIMIT ${pageSize + 1} OFFSET ${page * pageSize};`;
 }

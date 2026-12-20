@@ -2,6 +2,7 @@ const kindOrder = new Map(['table', 'partitioned_table', 'foreign_table', 'view'
 const emptyKinds = {
   postgres: ['table', 'view', 'materialized_view', 'routine'],
   mysql: ['table', 'view', 'routine', 'event'],
+  sqlite: ['table', 'view'],
 };
 
 const mysqlSystemDatabases = new Set(['information_schema', 'mysql', 'performance_schema', 'sys']);

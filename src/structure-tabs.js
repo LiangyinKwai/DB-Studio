@@ -41,7 +41,7 @@ export function structureMetadataTabs(details, driver, { showTrigger } = {}) {
       index.name, index.primary ? '主键' : index.unique ? '唯一' : '普通', index.definition,
     ]), '没有索引'),
   });
-  if (table || constraints.length) tabs.push({
+  if ((table && driver !== 'sqlite') || constraints.length) tabs.push({
     id: 'constraints', label: '约束',
     content: metadataTable(['名称', '类型', '定义'], constraints.map(constraint => [
       constraint.name, constraint.kind, constraint.definition,

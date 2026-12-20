@@ -3,7 +3,7 @@ export const MAX_CACHED_RESULTS = 6;
 
 /** Approximate retained JSON values without creating a second serialized copy. */
 export function estimateResultBytes(result, statements) {
-  const pending = [result?.columns, result?.rows, statements];
+  const pending = [result?.columns, result?.rows, result?.sqliteTypes, statements];
   const seen = new WeakSet();
   let bytes = 0;
   while (pending.length) {

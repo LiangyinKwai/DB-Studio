@@ -33,10 +33,11 @@ function nativeMysqlTableDdl(object, details) {
 }
 
 export function buildTableDdl(object, details, driver = 'postgres') {
-  if (!object || !details || !['postgres', 'mysql'].includes(driver)) throw new Error('当前对象无法导出建表 SQL');
+  if (!object || !details || !['postgres', 'mysql', 'sqlite'].includes(driver)) throw new Error('当前对象无法导出建表 SQL');
   if (!['table', 'partitioned_table'].includes(object.kind)) throw new Error('此对象不是普通表或分区表，不能生成普通建表 SQL');
   if ((details.schema && details.schema !== object.schema) || (details.name && details.name !== object.name) ||
       (details.kind && details.kind !== object.kind)) throw new Error('对象结构与当前表不一致，请刷新后再复制');
+  if (driver === 'sqlite') return statement(details.definition);
   if (driver === 'mysql') return nativeMysqlTableDdl(object, details);
 
   const metadata = details.tableDdl;

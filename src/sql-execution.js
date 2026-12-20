@@ -1,3 +1,4 @@
+import { sqlDialect } from "./database-drivers.js";
 import { MySQL, PostgreSQL } from "@codemirror/lang-sql";
 
 // This only identifies the FROM relation. The database must independently
@@ -50,7 +51,7 @@ export function queryEditRelation(sql, driver) {
 // Route only complete transaction commands to the connection's managed
 // transaction. Compound scripts and transaction options go to SQL validation.
 export function sqlTransactionAction(sql, driver) {
-  const dialect = driver === "mysql" ? MySQL : PostgreSQL;
+  const dialect = sqlDialect(driver);
   const nodes = dialect.language.parser.parse(sql).topNode;
   const words = [];
   let statementSeen = false;
@@ -74,6 +75,10 @@ export function sqlTransactionAction(sql, driver) {
     }
   }
   const command = words.join(" ");
+  if (driver === "sqlite") {
+    const action = /^(BEGIN|COMMIT|END|ROLLBACK)(?: TRANSACTION)?$/.exec(command);
+    return action?.[1] === "END" ? "commit" : action?.[1].toLowerCase() ?? null;
+  }
   if (command === "START TRANSACTION") return "begin";
   const suffix = driver === "mysql" ? "(?: WORK)?" : "(?: WORK| TRANSACTION)?";
   const action = new RegExp(`^(BEGIN|COMMIT|ROLLBACK)${suffix}$`).exec(command);
@@ -82,7 +87,7 @@ export function sqlTransactionAction(sql, driver) {
 
 // Classification is for routing and confirmation only; the backend validates SQL.
 export function sqlExecutionInfo(sql, driver = "postgres") {
-  const dialect = driver === "mysql" ? MySQL : PostgreSQL;
+  const dialect = sqlDialect(driver);
   const statements = [];
   dialect.language.parser.parse(sql).iterate({
     enter(node) {

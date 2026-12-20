@@ -2,14 +2,30 @@
 use super::*;
 use mysql_async::prelude::Queryable;
 
+fn audit_connection() -> (String, mysql_async::Pool) {
+    let database = std::env::var("DB_STUDIO_MYSQL_AUDIT_DATABASE").expect("explicit audit database");
+    assert!(database.starts_with("db_studio_mysql_audit_"), "refuse non-audit databases");
+    let password = std::env::var("DB_STUDIO_MYSQL_AUDIT_PASSWORD").unwrap_or_default();
+    let profile = ConnectionProfile { id: "mysql-audit".into(), name: "MySQL audit".into(), driver: "mysql".into(),
+        host: std::env::var("DB_STUDIO_MYSQL_AUDIT_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+        port: std::env::var("DB_STUDIO_MYSQL_AUDIT_PORT").unwrap_or_else(|_| "3306".into()).parse().unwrap(),
+        database: database.clone(), user: std::env::var("DB_STUDIO_MYSQL_AUDIT_USER").unwrap_or_else(|_| "root".into()),
+        ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, sqlite_path: None };
+    (database, mysql::connect(&profile, &password).expect("audit connection"))
+}
+
+fn audit_directory() -> std::path::PathBuf {
+    let directory = std::env::var_os("DB_STUDIO_MYSQL_AUDIT_OUTPUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("output/mysql-audit"));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
 #[tokio::test]
 #[ignore = "requires an explicitly authorized DB_STUDIO_MYSQL_AUDIT_* connection"]
 async fn mysql_primary_key_values() {
-    let database = std::env::var("DB_STUDIO_MYSQL_AUDIT_DATABASE").expect("explicit audit database");
-    assert!(database.starts_with("db_studio_mysql_audit_"));
-    let password = std::env::var("DB_STUDIO_MYSQL_AUDIT_PASSWORD").unwrap_or_default();
-    let profile = ConnectionProfile { id: "mysql-primary-values".into(), name: "MySQL primary values".into(), driver: "mysql".into(), host: "127.0.0.1".into(), port: 3306, database: database.clone(), user: "root".into(), ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None };
-    let pool = mysql::connect(&profile, &password).unwrap();
+    let (database, pool) = audit_connection();
     let suffix = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
     let table = format!("audit_pk_values_{suffix}"); let child = format!("audit_pk_child_{suffix}");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -35,7 +51,7 @@ async fn mysql_primary_key_values() {
     assert!(mysql::execute_write(&pool, plans["restricted"].as_str().unwrap(), "restricted", Instant::now()).await.unwrap_err().contains("1451"));
     let result = mysql::execute_read_only(&pool, &format!("SELECT id,tenant,label FROM {qualified} ORDER BY id"), "verify", Instant::now()).await.unwrap();
     assert_eq!(result.rows[1], vec![serde_json::json!("9007199254740997"), serde_json::json!("changed"), serde_json::json!("after")]);
-    let directory = root.join("output/mysql-audit"); std::fs::create_dir_all(&directory).unwrap();
+    let directory = audit_directory();
     std::fs::write(directory.join("primary-values-report.json"), serde_json::to_vec_pretty(&serde_json::json!({ "database": database, "table": table, "childTable": child, "passed": true, "checks": ["AUTO_INCREMENT primary key value edit", "composite key rebasing and followup update", "64-bit precision", "duplicate key rejection", "transaction rollback", "foreign key RESTRICT rejection"] })).unwrap()).unwrap();
     println!("MySQL primary key value audit passed: {database}.{table}; child {child}");
     pool.disconnect().await.unwrap();
@@ -54,22 +70,14 @@ fn plan(mode: &str, schema: &str, table: &str, metadata: Option<&std::path::Path
 #[tokio::test]
 #[ignore = "requires an explicitly authorized DB_STUDIO_MYSQL_AUDIT_* connection"]
 async fn mysql_persistent_audit() {
-    let database = std::env::var("DB_STUDIO_MYSQL_AUDIT_DATABASE").expect("explicit audit database");
-    assert!(database.starts_with("db_studio_mysql_audit_"), "refuse non-audit databases");
-    let password = std::env::var("DB_STUDIO_MYSQL_AUDIT_PASSWORD").unwrap_or_default();
-    let profile = ConnectionProfile { id: "mysql-audit".into(), name: "MySQL audit".into(), driver: "mysql".into(),
-        host: std::env::var("DB_STUDIO_MYSQL_AUDIT_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
-        port: std::env::var("DB_STUDIO_MYSQL_AUDIT_PORT").unwrap_or_else(|_| "3306".into()).parse().unwrap(),
-        database: database.clone(), user: std::env::var("DB_STUDIO_MYSQL_AUDIT_USER").unwrap_or_else(|_| "root".into()),
-        ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None };
-    let pool = mysql::connect(&profile, &password).expect("audit connection");
+    let (database, pool) = audit_connection();
     let (_, version) = mysql::ping(&pool).await.expect("ping");
     let suffix = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
     let table = format!("audit_data_{suffix}"); let copy = format!("audit_copy_{suffix}");
     let function = format!("audit_fn_{suffix}"); let procedure = format!("audit_sp_{suffix}");
     let qualified = format!("`{database}`.`{table}`");
-    let output_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("output/mysql-audit");
-    std::fs::create_dir_all(&output_dir).unwrap(); let metadata_path = output_dir.join("current-metadata.json");
+    let output_dir = audit_directory();
+    let metadata_path = output_dir.join("current-metadata.json");
     let create = plan("create", &database, &table, None);
     mysql::execute_write(&pool, create["sql"].as_str().unwrap(), "audit-create", Instant::now()).await.expect("generated MySQL CREATE TABLE");
     mysql::execute_write(&pool, &format!("ALTER TABLE {qualified} MODIFY COLUMN `name` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'draft' COMMENT 'keep'; ALTER TABLE {qualified} ADD COLUMN updated_at timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), ADD COLUMN computed int GENERATED ALWAYS AS (external_id % 97) STORED"), "audit-native-attrs", Instant::now()).await.expect("native attribute fixtures");

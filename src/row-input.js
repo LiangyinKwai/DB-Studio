@@ -3,7 +3,7 @@ const textType = /^(?:(?:pg_catalog\.)?(?:text|character(?: varying)?|varchar|ch
 function temporalField(dataType, driver) {
   const type = dataType.replace(/\(\d+\)/g, '').trim().toLowerCase();
   if (type === 'date') return { inputType: 'date', current: 'CURRENT_DATE', label: '选择日期' };
-  if (type === 'time' || type === 'time without time zone') return { inputType: 'time', current: driver === 'mysql' ? 'CURRENT_TIME' : 'LOCALTIME', label: '选择时间' };
+  if (type === 'time' || type === 'time without time zone') return { inputType: 'time', current: driver === 'postgres' ? 'LOCALTIME' : 'CURRENT_TIME', label: '选择时间' };
   if (type === 'timetz' || type === 'time with time zone') {
     return { inputType: 'time', current: 'CURRENT_TIME', label: '选择时间（UTC）', offset: '+00:00' };
   }

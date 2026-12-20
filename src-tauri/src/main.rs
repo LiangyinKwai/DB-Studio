@@ -15,6 +15,7 @@ use tauri::{command, AppHandle, Manager, State};
 use tokio::time::timeout;
 use tokio_postgres::{CancelToken, Client, NoTls};
 
+mod ai;
 mod catalog;
 mod clipboard;
 mod mysql;
@@ -24,6 +25,9 @@ mod query_context;
 #[path = "redis.rs"]
 mod redis_adapter;
 mod redis_mutation;
+mod sqlite;
+#[cfg(test)]
+mod sqlite_workspace_test;
 mod transaction_script;
 use catalog::{DatabaseInfo, DatabaseSchema, ObjectDetails, SchemaObject};
 
@@ -59,6 +63,14 @@ struct ConnectionProfile {
     redis_db: Option<i64>,
     #[serde(default)]
     redis_ca_cert_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sqlite_path: Option<String>,
+}
+
+impl ConnectionProfile {
+    fn mysql_protocol(&self) -> bool {
+        self.driver.eq_ignore_ascii_case("mysql") || self.driver.eq_ignore_ascii_case("mariadb")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +98,24 @@ struct QueryRequest {
     console_id: Option<String>,
     #[serde(default)]
     expected_mysql_no_backslash_escapes: Option<bool>,
+    #[serde(default)]
+    expected_transaction: Option<bool>,
+    #[serde(default)]
+    expected_affected_rows: Option<usize>,
+    #[serde(default)]
+    expected_columns: Option<Vec<String>>,
+    #[serde(default)]
+    sqlite_batch: bool,
+    #[serde(default)]
+    sqlite_export: bool,
+    #[serde(default)]
+    expected_sqlite_table: Option<String>,
+    #[serde(default)]
+    expected_sqlite_ddl: Option<String>,
+    #[serde(default)]
+    expected_sqlite_schema_version: Option<i64>,
+    #[serde(default)]
+    expected_sqlite_changes: Option<u64>,
     #[serde(default)]
     outside_transaction: bool,
     #[serde(default)]
@@ -164,6 +194,10 @@ struct QueryResponse {
     statement_count: usize,
     columns: Vec<String>,
     rows: Vec<Vec<Value>>,
+    #[serde(rename = "sqliteTypes", skip_serializing_if = "Option::is_none")]
+    sqlite_types: Option<Vec<String>>,
+    #[serde(rename = "sqliteSchemaChanged", skip_serializing_if = "Option::is_none")]
+    sqlite_schema_changed: Option<bool>,
     #[serde(rename = "editSource", skip_serializing_if = "Option::is_none")]
     edit_source: Option<QueryEditSource>,
     row_count: usize,
@@ -246,8 +280,13 @@ impl RedisConsoleSession {
     }
 }
 
+type OperationGates = Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
 #[derive(Default)]
 struct BackendState {
+    ai: ai::Service,
+    profile_updates: tokio::sync::Mutex<()>,
+    sqlite: sqlite::Sessions,
     /// Long-lived connections are owned by application state. Query commands
     /// use a short-lived session so each query has an independent transaction
     /// and cancellation token.
@@ -255,7 +294,7 @@ struct BackendState {
     /// Explicit write transactions stay alive until the user commits or
     /// rolls them back. Keys include the selected database.
     transactions: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<Client>>>>,
-    postgres_operation_gates: Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    postgres_operation_gates: OperationGates,
     redis_connections: Mutex<
         std::collections::HashMap<
             String,
@@ -272,11 +311,21 @@ struct BackendState {
     mysql_connections: Mutex<std::collections::HashMap<String, Arc<mysql_async::Pool>>>,
     mysql_transactions:
         Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<mysql_async::Conn>>>>,
-    mysql_operation_gates: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    mysql_operation_gates: OperationGates,
     queries: Mutex<std::collections::HashMap<String, ActiveQuery>>,
     /// Passwords are held only for the lifetime of this process. This avoids
     /// prompting macOS Keychain again for every schema refresh and query.
     session_passwords: Mutex<std::collections::HashMap<String, String>>,
+}
+
+#[command]
+async fn ai_request(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    action: ai::Action,
+) -> Result<Value, String> {
+    let path = config_path(&app)?.with_file_name("ai.json");
+    state.ai.dispatch(path, action).await
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -297,7 +346,30 @@ fn read_profiles(app: &AppHandle) -> Result<Vec<ConnectionProfile>, String> {
 fn write_profiles(app: &AppHandle, profiles: &[ConnectionProfile]) -> Result<(), String> {
     let path = config_path(app)?;
     let bytes = serde_json::to_vec_pretty(profiles).map_err(|e| e.to_string())?;
-    fs::write(path, bytes).map_err(|e| e.to_string())
+    atomic_replace(&path, &bytes).map_err(|e| state_error("保存连接配置失败", e))
+}
+
+fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 fn keyring_entry(id: &str) -> Result<Entry, String> {
@@ -323,6 +395,7 @@ fn env_profile() -> Option<(ConnectionProfile, String)> {
             tls: false,
             redis_db: None,
             redis_ca_cert_path: None,
+            sqlite_path: None,
         },
         password,
     ))
@@ -363,6 +436,7 @@ fn password_for_session(
     state: &BackendState,
     profile: &ConnectionProfile,
 ) -> Result<String, String> {
+    if profile.driver == "sqlite" { return Ok(String::new()); }
     if profile.id != "environment-postgres" {
         if let Some(password) = state
             .session_passwords
@@ -494,7 +568,7 @@ async fn mysql_pool_for_database(
     database: Option<&str>,
 ) -> Result<Arc<mysql_async::Pool>, String> {
     let (mut profile, password) = find_profile(app, state, connection_id)?;
-    if !profile.driver.eq_ignore_ascii_case("mysql") {
+    if !profile.mysql_protocol() {
         return Err("当前连接不是 MySQL 驱动".into());
     }
     let configured_database = profile.database.clone();
@@ -527,9 +601,7 @@ async fn mysql_pool_for_database(
 }
 
 async fn mysql_operation_guard(state: &BackendState, key: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-    let gate = state.mysql_operation_gates.lock().map_err(|error| state_error("读取 MySQL 操作锁失败", error))?
-        .entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
-    Ok(gate.lock_owned().await)
+    operation_guard(&state.mysql_operation_gates, key, "MySQL / MariaDB").await
 }
 
 async fn mysql_transaction_client(
@@ -608,8 +680,16 @@ fn transaction_key(connection_id: &str, database: Option<&str>, profile_database
 }
 
 async fn postgres_operation_guard(state: &BackendState, key: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    operation_guard(&state.postgres_operation_gates, key, "PostgreSQL").await
+}
+
+// Waiters and lock holders keep the gate alive. The registry itself must not
+// retain one lock for every database visited during a long desktop session.
+async fn operation_guard(
+    registry: &OperationGates, key: &str, driver: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
     let gate = {
-        let mut gates = state.postgres_operation_gates.lock().map_err(|error| state_error("读取 PostgreSQL 操作锁失败", error))?;
+        let mut gates = registry.lock().map_err(|error| state_error("读取数据库操作锁失败", error))?;
         gates.retain(|_, gate| gate.strong_count() > 0);
         match gates.get(key).and_then(std::sync::Weak::upgrade) {
             Some(gate) => gate,
@@ -620,7 +700,7 @@ async fn postgres_operation_guard(state: &BackendState, key: &str) -> Result<tok
             }
         }
     };
-    timeout(QUERY_TIMEOUT, gate.lock_owned()).await.map_err(|_| timeout_error("等待 PostgreSQL 数据库操作"))
+    timeout(QUERY_TIMEOUT, gate.lock_owned()).await.map_err(|_| timeout_error(&format!("等待 {driver} 数据库操作")))
 }
 
 async fn transaction_client(
@@ -959,6 +1039,8 @@ async fn save_connection(
             match profile.driver.to_ascii_lowercase().as_str() {
                 "redis" => "redis",
                 "mysql" => "mysql",
+                "mariadb" => "mariadb",
+                "sqlite" => "sqlite",
                 _ => "pg",
             },
             uuid::Uuid::new_v4()
@@ -967,22 +1049,28 @@ async fn save_connection(
     if profile.id == "environment-postgres" {
         return Err("环境变量连接不能编辑".into());
     }
-    profile.driver = if profile.driver.eq_ignore_ascii_case("redis") {
-        "redis".into()
-    } else if profile.driver.eq_ignore_ascii_case("mysql") {
-        "mysql".into()
-    } else {
-        "postgres".into()
-    };
-    if profile.name.trim().is_empty() || profile.host.trim().is_empty() || profile.port == 0 {
-        return Err("连接名称、主机和端口不能为空".into());
+    profile.driver.make_ascii_lowercase();
+    if profile.name.trim().is_empty() {
+        return Err("连接名称不能为空".into());
     }
-    if matches!(profile.driver.as_str(), "postgres" | "mysql") {
+    if profile.driver == "sqlite" {
+        sqlite::probe(sqlite::path(&profile)?).await?;
+        profile.database = "main".into();
+        profile.host.clear();
+        profile.port = 0;
+        profile.user.clear();
+        profile.tls = false;
+        profile.redis_db = None;
+        profile.redis_ca_cert_path = None;
+    } else if profile.host.trim().is_empty() || profile.port == 0 {
+        return Err("主机和端口不能为空".into());
+    }
+    if profile.mysql_protocol() || profile.driver == "postgres" {
         if profile.user.trim().is_empty()
             || (profile.driver == "postgres" && profile.database.trim().is_empty())
         {
-            return Err(if profile.driver == "mysql" {
-                "MySQL 连接需要用户名（默认数据库可留空）".into()
+            return Err(if profile.mysql_protocol() {
+                "MySQL / MariaDB 连接需要用户名（默认数据库可留空）".into()
             } else {
                 "PostgreSQL 连接需要数据库和用户名".into()
             });
@@ -990,58 +1078,50 @@ async fn save_connection(
         if profile.driver == "postgres" && !profile.ssl_mode.eq_ignore_ascii_case("disable") {
             return Err("当前版本只支持 sslMode=disable".into());
         }
-    } else {
+    } else if profile.driver == "redis" {
         let database = redis_database(&profile)?;
         profile.database = database.to_string();
         profile.redis_db = Some(database);
+    } else if profile.driver != "sqlite" {
+        return Err("不支持此数据库类型".into());
     }
+    let _update = state.profile_updates.lock().await;
     let mut profiles = read_profiles(&app)?;
-    let existing = profiles.iter().find(|item| item.id == profile.id).cloned();
-    let password_supplied = !request.password.is_empty();
-    let password = if request.password.is_empty() {
-        if existing.is_none() && profile.driver != "redis" {
-            return Err("密码不能为空".into());
-        }
-        password_for_session(&state, &profile).map_err(|_| "密码不能为空".to_string())?
-    } else {
-        request.password
-    };
-    if password_supplied {
-        keyring_entry(&profile.id)?
-            .set_password(&password)
-            .map_err(|e| state_error("保存密码到系统钥匙串失败", e))?;
+    let existing = profiles.iter().find(|item| item.id == profile.id);
+    if existing.is_some_and(|old| (old.driver == "sqlite") != (profile.driver == "sqlite")) {
+        return Err("切换本地文件与网络数据库时，请新建连接".into());
     }
-    remember_password(&state, &profile, &password)?;
+    if profile.driver == "sqlite" {
+        state.sqlite.check_profile_change(&profile.id)?;
+    } else {
+        profile.sqlite_path = None;
+        let password = if request.password.is_empty() {
+            if existing.is_none() && profile.driver != "redis" {
+                return Err("密码不能为空".into());
+            }
+            password_for_session(&state, &profile).map_err(|_| "密码不能为空".to_string())?
+        } else {
+            keyring_entry(&profile.id)?
+                .set_password(&request.password)
+                .map_err(|e| state_error("保存密码到系统钥匙串失败", e))?;
+            request.password
+        };
+        remember_password(&state, &profile, &password)?;
+    }
     profiles.retain(|item| item.id != profile.id);
     profiles.push(profile.clone());
     write_profiles(&app, &profiles)?;
-    state
-        .connections
-        .lock()
-        .map_err(|error| state_error("更新连接状态失败", error))?
-        .retain(|key, _| key != &profile.id && !key.starts_with(&format!("{}\u{1f}", profile.id)));
-    release_redis_connection_consoles(&state, &profile.id)?;
-    state
-        .mysql_transactions
-        .lock()
-        .map_err(|e| state_error("清理 MySQL 事务失败", e))?
-        .retain(|key, _| !key.starts_with(&format!("{}\u{1f}", profile.id)));
-    state
-        .mysql_connections
-        .lock()
-        .map_err(|e| state_error("清理 MySQL 连接失败", e))?
-        .retain(|key, _| key != &profile.id && !key.starts_with(&format!("{}\u{1f}", profile.id)));
-    state
-        .redis_connections
-        .lock()
-        .map_err(|e| state_error("清理 Redis 连接失败", e))?
-        .retain(|key, _| key != &profile.id && !key.starts_with(&format!("{}\u{1f}", profile.id)));
-    state
-        .transactions
-        .lock()
-        .map_err(|e| state_error("清理事务失败", e))?
-        .retain(|key, _| !key.starts_with(&format!("{}\u{1f}", profile.id)));
+    disconnect_clients(&state, &profile.id).await?;
     Ok(profile)
+}
+
+#[command]
+async fn choose_sqlite_file() -> Result<Option<String>, String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("选择 SQLite 数据库")
+        .pick_file().await
+        .map(|file| file.path().to_str().map(str::to_owned).ok_or_else(|| "文件路径不是有效的 UTF-8".to_string()))
+        .transpose()
 }
 
 #[command]
@@ -1049,6 +1129,10 @@ async fn test_connection(
     state: State<'_, BackendState>,
     request: SaveConnectionRequest,
 ) -> Result<String, String> {
+    if request.profile.driver == "sqlite" {
+        sqlite::probe(sqlite::path(&request.profile)?).await?;
+        return Ok("连接成功".into());
+    }
     let password = if request.password.is_empty() && !request.profile.id.is_empty() {
         password_for_session(&state, &request.profile)?
     } else {
@@ -1068,7 +1152,7 @@ async fn test_connection(
         )
         .await?;
         let _ = redis_adapter::ping(&mut client).await?;
-    } else if request.profile.driver.eq_ignore_ascii_case("mysql") {
+    } else if request.profile.mysql_protocol() {
         let pool = mysql::connect(&request.profile, &password)?;
         let _ = mysql::ping(&pool).await?;
         pool.disconnect()
@@ -1090,75 +1174,22 @@ async fn delete_connection(
     if connection_id == "environment-postgres" {
         return Err("环境变量连接不能删除".into());
     }
+    let _update = state.profile_updates.lock().await;
     let mut profiles = read_profiles(&app)?;
-    let existed = profiles.iter().any(|profile| profile.id == connection_id);
-    if !existed {
+    let Some(existing) = profiles.iter().find(|profile| profile.id == connection_id) else {
         return Ok(false);
-    }
-    // Keep the profile available when Keychain access is denied so deletion
-    // can be retried. Remove the credential before discarding its identity.
-    match keyring_entry(&connection_id)?.delete_credential() {
-        Ok(()) | Err(KeyringError::NoEntry) => {}
-        Err(error) => return Err(state_error("删除系统钥匙串凭据失败", error)),
+    };
+    if existing.driver == "sqlite" {
+        state.sqlite.check_profile_change(&connection_id)?;
+    } else {
+        match keyring_entry(&connection_id)?.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => {}
+            Err(error) => return Err(state_error("删除系统钥匙串凭据失败", error)),
+        }
     }
     profiles.retain(|profile| profile.id != connection_id);
     write_profiles(&app, &profiles)?;
-    state
-        .connections
-        .lock()
-        .map_err(|error| state_error("更新连接状态失败", error))?
-        .retain(|key, _| {
-            key != &connection_id && !key.starts_with(&format!("{connection_id}\u{1f}"))
-        });
-    release_redis_connection_consoles(&state, &connection_id)?;
-    state
-        .mysql_transactions
-        .lock()
-        .map_err(|error| state_error("清理 MySQL 事务状态失败", error))?
-        .retain(|key, _| !key.starts_with(&format!("{connection_id}\u{1f}")));
-    let mysql_pools = {
-        let mut connections = state
-            .mysql_connections
-            .lock()
-            .map_err(|error| state_error("清理 MySQL 连接状态失败", error))?;
-        let keys = connections
-            .keys()
-            .filter(|key| {
-                *key == &connection_id || key.starts_with(&format!("{connection_id}\u{1f}"))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| connections.remove(&key))
-            .collect::<Vec<_>>()
-    };
-    for pool in mysql_pools {
-        let _ = pool.as_ref().clone().disconnect().await;
-    }
-    state
-        .mysql_transactions
-        .lock()
-        .map_err(|error| state_error("清理 MySQL 事务状态失败", error))?
-        .retain(|key, _| !key.starts_with(&format!("{connection_id}\u{1f}")));
-    state
-        .mysql_connections
-        .lock()
-        .map_err(|error| state_error("清理 MySQL 连接状态失败", error))?
-        .retain(|key, _| {
-            key != &connection_id && !key.starts_with(&format!("{connection_id}\u{1f}"))
-        });
-    state
-        .redis_connections
-        .lock()
-        .map_err(|error| state_error("清理 Redis 连接状态失败", error))?
-        .retain(|key, _| {
-            key != &connection_id && !key.starts_with(&format!("{connection_id}\u{1f}"))
-        });
-    state
-        .transactions
-        .lock()
-        .map_err(|error| state_error("清理事务状态失败", error))?
-        .retain(|key, _| !key.starts_with(&format!("{connection_id}\u{1f}")));
+    disconnect_clients(&state, &connection_id).await?;
     state
         .session_passwords
         .lock()
@@ -1173,9 +1204,15 @@ async fn connect_connection(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<ConnectionStatus, String> {
+    // A probe of the old path must not resurrect a replaced SQLite session.
+    let profile_guard = state.profile_updates.lock().await;
     let (profile, password) = find_profile(&app, &state, &connection_id)?;
     let started = Instant::now();
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.connect(&profile).await;
+    }
+    drop(profile_guard);
+    if profile.mysql_protocol() {
         let pool = mysql::connect(&profile, &password)?;
         let (database, server_version) = mysql::ping(&pool).await?;
         state
@@ -1272,6 +1309,7 @@ fn remove_connection_entries<T>(
 }
 
 async fn disconnect_clients(state: &BackendState, connection_id: &str) -> Result<(), String> {
+    state.sqlite.disconnect(connection_id).await?;
     remove_connection_entries(&state.connections, connection_id, "清理连接状态失败")?;
     remove_connection_entries(
         &state.redis_connections,
@@ -1330,6 +1368,9 @@ async fn connection_status(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<ConnectionStatus, String> {
+    if let Some(status) = state.sqlite.status(&connection_id).await? {
+        return Ok(status);
+    }
     let mysql_pool = {
         let connections = state
             .mysql_connections
@@ -1606,7 +1647,10 @@ async fn get_query_context(
     database: Option<String>,
 ) -> Result<query_context::QueryContext, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return Ok(sqlite::context());
+    }
+    if profile.mysql_protocol() {
         let pool =
             mysql_pool_for_database(&app, &state, &connection_id, database.as_deref()).await?;
         return timeout(QUERY_TIMEOUT, async {
@@ -1675,7 +1719,7 @@ async fn release_postgres_catalog(app: AppHandle, state: State<'_, BackendState>
 #[command]
 fn release_mysql_database_pool(app: AppHandle, state: State<'_, BackendState>, connection_id: String, database: String) -> Result<(), String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver != "mysql" || profile.database == database { return Err("不能移除默认数据库连接池".into()); }
+    if !profile.mysql_protocol() || profile.database == database { return Err("不能移除默认数据库连接池".into()); }
     let key = format!("{connection_id}\u{1f}{database}");
     state.mysql_connections.lock().map_err(|e| state_error("释放数据库连接失败", e))?.remove(&key);
     Ok(())
@@ -1695,7 +1739,10 @@ async fn list_schemas(
     database: Option<String>,
 ) -> Result<Vec<DatabaseSchema>, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return Ok(vec![DatabaseSchema { id: "main".into(), name: "main".into(), owner: None, comment: None }]);
+    }
+    if profile.mysql_protocol() {
         let pool =
             mysql_pool_for_database(&app, &state, &connection_id, database.as_deref()).await?;
         return retry_mysql_catalog!(mysql::list_schemas(&pool), "读取 MySQL 数据库");
@@ -1712,7 +1759,10 @@ async fn list_databases(
     connection_id: String,
 ) -> Result<Vec<DatabaseInfo>, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return Ok(vec![DatabaseInfo { name: "main".into(), allow_connections: true, current: true }]);
+    }
+    if profile.mysql_protocol() {
         let pool = mysql_pool_for_database(&app, &state, &connection_id, None).await?;
         return retry_mysql_catalog!(mysql::list_databases(&pool), "读取 MySQL 数据库列表");
     }
@@ -1729,7 +1779,10 @@ async fn get_schema_objects(
     database: Option<String>,
 ) -> Result<Vec<SchemaObject>, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.objects(&profile).await;
+    }
+    if profile.mysql_protocol() {
         let pool =
             mysql_pool_for_database(&app, &state, &connection_id, database.as_deref()).await?;
         return retry_mysql_catalog!(mysql::load_schema_objects(&pool, schema_name.as_deref()), "读取 MySQL 对象目录");
@@ -1749,7 +1802,10 @@ async fn get_object_details(
     database: Option<String>,
 ) -> Result<ObjectDetails, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.details(&profile, object_id).await;
+    }
+    if profile.mysql_protocol() {
         let pool =
             mysql_pool_for_database(&app, &state, &connection_id, database.as_deref()).await?;
         return retry_mysql_catalog!(mysql::load_object_details(&pool, &object_id, kind.as_deref()), "读取 MySQL 对象详情");
@@ -1767,7 +1823,10 @@ async fn get_object_ddl_details(
     object_id: String, kind: Option<String>, database: Option<String>,
 ) -> Result<ObjectDetails, String> {
     let (mut profile, password) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.details(&profile, object_id).await;
+    }
+    if profile.mysql_protocol() {
         let pool = mysql_pool_for_database(&app, &state, &connection_id, database.as_deref()).await?;
         return retry_mysql_catalog!(mysql::load_object_details(&pool, &object_id, kind.as_deref()), "读取 MySQL 对象详情");
     }
@@ -1801,8 +1860,14 @@ async fn begin_transaction(
     connection_id: String,
     database: Option<String>,
 ) -> Result<bool, String> {
+    // Serialize BEGIN with profile edits so they cannot discard a new transaction.
+    let profile_guard = state.profile_updates.lock().await;
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.begin(&profile, database.as_deref()).await;
+    }
+    drop(profile_guard);
+    if profile.mysql_protocol() {
         let key = transaction_key(&connection_id, database.as_deref(), &profile.database);
         let _operation = mysql_operation_guard(&state, &key).await?;
         if state
@@ -1838,7 +1903,10 @@ async fn commit_transaction(
     database: Option<String>,
 ) -> Result<bool, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.finish(&profile, database.as_deref(), true).await;
+    }
+    if profile.mysql_protocol() {
         let key = transaction_key(&connection_id, database.as_deref(), &profile.database);
         let _operation = mysql_operation_guard(&state, &key).await?;
         let client = state
@@ -1882,7 +1950,10 @@ async fn rollback_transaction(
     database: Option<String>,
 ) -> Result<bool, String> {
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.finish(&profile, database.as_deref(), false).await;
+    }
+    if profile.mysql_protocol() {
         let key = transaction_key(&connection_id, database.as_deref(), &profile.database);
         let _operation = mysql_operation_guard(&state, &key).await?;
         let client = state
@@ -1977,6 +2048,30 @@ async fn execute_mutation_with_client(
     result
 }
 
+// A dedicated command keeps a preview request from ever falling back to
+// a live mutation, even when frontend and backend versions differ.
+#[command]
+async fn preview_sqlite_repair(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    request: QueryRequest,
+    patch: sqlite::Patch,
+) -> Result<sqlite::RepairPreview, MutationError> {
+    let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
+    state.sqlite.preview_repair(&profile, request, patch).await
+}
+
+#[command]
+async fn preview_sqlite_import(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    request: QueryRequest,
+    rows: Option<Vec<String>>,
+) -> Result<sqlite::ImportPreview, MutationError> {
+    let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
+    state.sqlite.preview_import(&profile, request, rows).await
+}
+
 #[command]
 async fn execute_mutation(
     app: AppHandle,
@@ -1992,9 +2087,12 @@ async fn execute_mutation(
     if request.transaction_script && request.single_statement {
         return Err("单条 SQL 操作不能执行事务脚本".into());
     }
-    let query_id = query_id(request.query_id);
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.execute(&profile, request, false).await;
+    }
+    let query_id = query_id(request.query_id);
+    if profile.mysql_protocol() {
         let key = transaction_key(
             &request.connection_id,
             request.database.as_deref(),
@@ -2113,13 +2211,16 @@ async fn execute_query(
     app: AppHandle,
     state: State<'_, BackendState>,
     request: QueryRequest,
-) -> Result<QueryResponse, String> {
+) -> Result<QueryResponse, MutationError> {
     if request.sql.trim().is_empty() {
         return Err("SQL 不能为空".into());
     }
-    let query_id = query_id(request.query_id);
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
-    if profile.driver.eq_ignore_ascii_case("mysql") {
+    if profile.driver == "sqlite" {
+        return state.sqlite.execute(&profile, request, true).await;
+    }
+    let query_id = query_id(request.query_id);
+    if profile.mysql_protocol() {
         let pool = mysql_pool_for_database(
             &app,
             &state,
@@ -2127,7 +2228,7 @@ async fn execute_query(
             request.database.as_deref(),
         )
         .await?;
-        return mysql::execute_read_only_with_source(&pool, &request.sql, &query_id, Instant::now(), request.query_edit_relation.as_deref()).await;
+        return mysql::execute_read_only_with_source(&pool, &request.sql, &query_id, Instant::now(), request.query_edit_relation.as_deref()).await.map_err(Into::into);
     }
     let mut client = acquire_query_client(
         &app,
@@ -2165,11 +2266,12 @@ async fn execute_query(
     if let Ok(mut queries) = state.queries.lock() {
         queries.remove(&query_id);
     }
-    result
+    result.map_err(Into::into)
 }
 
 #[command]
 async fn cancel_query(state: State<'_, BackendState>, query_id: String) -> Result<bool, String> {
+    if state.sqlite.cancel(&query_id)? { return Ok(true); }
     if let Some(cancelled) = mysql::cancel_query(&query_id).await? { return Ok(cancelled); }
     let active = state
         .queries
@@ -2199,10 +2301,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(BackendState::default())
         .invoke_handler(tauri::generate_handler![
+            ai_request,
             write_clipboard_text,
             save_binary_file,
             save_text_file,
             choose_redis_ca_file,
+            choose_sqlite_file,
             list_connections,
             save_connection,
             test_connection,
@@ -2236,6 +2340,8 @@ pub fn run() {
             begin_transaction,
             commit_transaction,
             rollback_transaction,
+            preview_sqlite_import,
+            preview_sqlite_repair,
             execute_mutation,
             execute_query
         ])
@@ -2263,6 +2369,20 @@ mod tests {
         drop(next);
         let _last = postgres_operation_guard(&state, "connection/db3").await.unwrap();
         assert_eq!(state.postgres_operation_gates.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mysql_operation_locks_do_not_accumulate() {
+        let state = BackendState::default();
+        let first = mysql_operation_guard(&state, "shared").await.unwrap();
+        for n in 0..100 {
+            let _lock = mysql_operation_guard(&state, &n.to_string()).await.unwrap();
+        }
+        assert_eq!(state.mysql_operation_gates.lock().unwrap().len(), 2);
+        assert!(timeout(Duration::from_millis(20), mysql_operation_guard(&state, "shared")).await.is_err());
+        drop(first);
+        let _last = mysql_operation_guard(&state, "shared").await.unwrap();
+        assert_eq!(state.mysql_operation_gates.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -6,9 +6,18 @@ import { createStructureCommentEditor } from './structure-comment-editor.js';
 import { structureMetadataTabs, mountStructureTabs } from './structure-tabs.js';
 import { buildKeyChanges, structureKeyChanged, structureKeyDrafts } from './structure-keys.js';
 import { createStructureKeyEditor } from './structure-key-editor.js';
+import { sqliteStructurePlan } from './sqlite-structure.js';
 
 const editableKeys = ['name', 'dataType', 'nullable', 'defaultValue', 'comment'];
 const columnTypes = {
+  sqlite: [
+    ['INTEGER', '64 位有符号整数', 'int bigint 整数 主键'],
+    ['TEXT', '文本', 'varchar char string 字符串 日期时间 JSON'],
+    ['REAL', '双精度浮点数', 'double float 小数'],
+    ['BLOB', '二进制数据', 'binary 字节'],
+    ['NUMERIC', '数值亲和性', 'decimal 数字'],
+    ['ANY', 'STRICT 表可保留任意存储类型', '任意'],
+  ].map(([value, label, keywords]) => ({ group: 'SQLite', value, label, keywords })),
   postgres: [
     ['整数', 'smallint', '小整数 2 字节', 'int2 short'], ['整数', 'integer', '整数 4 字节', 'int int4'], ['整数', 'bigint', '大整数 8 字节', 'int8 long'],
     ['精确数值', 'numeric(12,2)', '精确小数，可调整精度和小数位', 'decimal 金额'], ['精确数值', 'numeric', '任意精度数值', 'decimal'],
@@ -151,6 +160,7 @@ function mysqlColumnPositions(columns, rows, quote) {
 }
 
 export function buildStructurePlan(details, rows, driver = 'postgres', tableComment = details.comment ?? '', keys) {
+  if (driver === 'sqlite') return sqliteStructurePlan(details, rows, keys, { tableComment });
   const mysql = driver === 'mysql';
   if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(details.kind)) throw new Error('此对象暂不支持可视化编辑');
   const q = (name) => identifier(String(name ?? ''), mysql);
@@ -229,6 +239,13 @@ export function buildStructurePlan(details, rows, driver = 'postgres', tableComm
 }
 
 export function buildCreateTablePlan({ schema, name, charset, collation, comment, mysql: mysqlMetadata }, rows, driver = 'postgres', keys) {
+  if (driver === 'sqlite') return sqliteStructurePlan({ schema, name, comment }, rows, keys, {
+    create: true,
+    validateExpression(value, label) {
+      if (value.includes('[')) throw new Error('SQLite 检查表达式请使用双引号引用字段');
+      return fragment(value, `${label} 的检查表达式`);
+    },
+  });
   if (!['postgres', 'mysql'].includes(driver)) throw new Error('此驱动暂不支持可视化建表');
   const mysql = driver === 'mysql';
   if (!name?.trim()) throw new Error('请输入表名');
@@ -279,6 +296,7 @@ export function buildCreateTablePlan({ schema, name, charset, collation, comment
 // Compare the catalog attributes that can influence an edit before applying it.
 export function structureFingerprint(details) {
   return JSON.stringify({ id: details.id, schema: details.schema, name: details.name, kind: details.kind, comment: details.comment ?? '',
+    definition: !details.mysql && details.schema === 'main' ? details.definition : undefined,
     mysql: details.mysql ? { ...details.mysql, definition: details.definition?.replace(/\sAUTO_INCREMENT=\d+(?=\s|$)/gi, '') } : null,
     columns: (details.columns || []).map((column) => Object.fromEntries([...editableKeys, 'primaryKey', 'identity', 'generated'].map((key) => [key, column[key] ?? null]))),
     indexes: details.indexes || [], constraints: details.constraints || [] });
@@ -291,17 +309,20 @@ const node = (tag, className = '', text) => {
 };
 
 export function openStructureEditor({ details, driver, targetLabel, onApply, onClose, confirmDiscard, create = false, mysqlCharacterSettings = null }) {
+  const sqlite = driver === 'sqlite';
   const newCreateRow = values => ({ defaultMode: 'none', defaultInput: '', defaultError: '', typeParameterError: '', typeParameterDraft: null, defaultDraft: null, ...values });
-  const rows = create ? [newCreateRow({ name: 'id', dataType: 'bigint', nullable: false, primaryKey: true, identity: true, defaultValue: '', comment: '' })] : createStructureDraft(details);
+  const rows = create ? [newCreateRow({ name: 'id', dataType: sqlite ? 'INTEGER' : 'bigint', nullable: false, primaryKey: true, identity: true, defaultValue: '', comment: '' })] : createStructureDraft(details);
   const keys = structureKeyDrafts(details, rows, driver);
   const initialRows = JSON.stringify(rows);
   const originalTableComment = details.comment ?? '';
   let tableComment = originalTableComment;
   const canReorder = !create && driver === 'mysql' && Boolean(details.mysql && details.definition);
-  const fields = create ? ['name', 'dataType', 'primaryKey', 'identity', 'nullable', 'defaultValue', 'comment'] : editableKeys;
+  const fields = (create ? ['name', 'dataType', 'primaryKey', 'identity', 'nullable', 'defaultValue', 'comment'] : editableKeys)
+    .filter(key => !sqlite || key !== 'comment');
   const fieldLabels = { name: '名称', dataType: '类型', nullable: '可空', defaultValue: '默认值', comment: '备注', primaryKey: '主键', identity: '自增' };
   const labelControl = (control, label) => { if (control?.getAttribute('aria-label') !== label) control?.setAttribute('aria-label', label); };
   const dialog = node('dialog', 'structure-editor-dialog');
+  if (sqlite) dialog.classList.add('sqlite-structure-editor');
   if (create) dialog.classList.add('create-table-dialog');
   if (canReorder) dialog.classList.add('reorder-columns');
   dialog.setAttribute('aria-label', create ? '新建表' : `编辑表结构 ${details.qualifiedName}`);
@@ -311,6 +332,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   const close = node('button', 'icon-btn', '×'); close.type = 'button'; close.setAttribute('aria-label', '关闭结构编辑'); header.append(close);
   const target = node('p', 'structure-editor-target', targetLabel);
   const note = node('p', 'form-note', create ? ''
+    : sqlite ? '可新增、改名或删除字段。已有字段的类型、默认值和约束保持不变。新增非空字段请填写常量默认值，文本用单引号。'
     : driver === 'mysql'
     ? canReorder ? '用 ↑ 和 ↓ 调整字段顺序。MySQL DDL 会隐式提交。' : '支持新增字段、删除字段、改名（MySQL 8+）。已有字段的其他属性保留原样，请通过 SQL 编辑器修改。DDL 会直接提交。'
     : '默认值填写 SQL 表达式（文本用单引号）。留空表示无默认值。');
@@ -319,7 +341,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   const count = node('span', 'form-note'); toolbar.append(add, count);
   const scroller = node('div', 'structure-editor-scroll');
   const table = node('table', 'structure-table structure-editor-table');
-  table.innerHTML = `<thead><tr><th>状态</th><th>名称</th><th>类型</th>${create ? '<th>主键</th><th>自增</th>' : ''}<th>可空</th><th>默认值 / 表达式</th><th>备注</th><th>操作</th></tr></thead>`;
+  table.innerHTML = `<thead><tr><th>状态</th><th>名称</th><th>类型</th>${create ? '<th>主键</th><th>自增</th>' : ''}<th>可空</th><th>默认值 / 表达式</th>${sqlite ? '' : '<th>备注</th>'}<th>操作</th></tr></thead>`;
   const tbody = node('tbody'); table.append(tbody); scroller.append(table);
   const typePopup = node('div', 'column-type-menu'); typePopup.id = `column-type-menu-${crypto.randomUUID?.() || Date.now()}`;
   typePopup.setAttribute('role', 'listbox'); typePopup.setAttribute('aria-label', '匹配的数据类型'); typePopup.hidden = true;
@@ -344,7 +366,8 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   tableCommentInput.value = tableComment;
   tableCommentField.append(tableCommentInput);
   const characterPicker = create && driver === 'mysql' && mysqlCharacterSettings ? createMysqlCharacterPicker(mysqlCharacterSettings, '继承数据库默认值') : null;
-  naming.append(nameLabel, tableCommentField);
+  naming.append(nameLabel);
+  if (!sqlite) naming.append(tableCommentField);
   if (characterPicker) {
     const characterOptions = node('details', 'structure-key-wide structure-table-charset');
     characterOptions.append(node('summary', '', '字符集与排序规则'), characterPicker.element);
@@ -354,9 +377,12 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   form.append(header, target);
   const fieldsPanel = node('div', 'structure-fields-panel');
   if (create) fieldsPanel.append(naming);
-  else fieldsPanel.append(tableCommentField, note);
+  else {
+    if (!sqlite) fieldsPanel.append(tableCommentField);
+    fieldsPanel.append(note);
+  }
   fieldsPanel.append(toolbar, scroller);
-  const keyEditors = ['indexes', 'constraints'].map(id => ({
+  const keyEditors = (sqlite && !create ? ['indexes'] : ['indexes', 'constraints']).map(id => ({
     id,
     label: id === 'indexes' ? '索引' : '约束',
     editor: createStructureKeyEditor(keys[id], rows, driver, id, () => update(), { create }),
@@ -364,11 +390,11 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   mountStructureTabs(form, [
     { id: 'fields', label: '字段', content: fieldsPanel },
     ...keyEditors.map(({ id, label, editor }) => ({ id, label, content: editor.content })),
-    ...(create ? [] : structureMetadataTabs(details, driver).filter(({ id }) => !['indexes', 'constraints'].includes(id))),
+    ...(create ? [] : structureMetadataTabs(details, driver).filter(({ id }) => !keyEditors.some(editor => editor.id === id))),
   ]);
   form.append(previewBox, validation, feedback, footer);
   dialog.append(form, typePopup); document.body.append(dialog);
-  const commentEditor = createStructureCommentEditor({ parent: dialog });
+  const commentEditor = sqlite ? null : createStructureCommentEditor({ parent: dialog });
   let busy = false;
   let plan;
   let activeTypeInput = null;
@@ -398,7 +424,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     if (enabled) {
       row.defaultDraft = { mode: row.defaultMode, text: row.defaultInput };
       row.defaultMode = 'none'; row.defaultInput = ''; row.nullable = false;
-      if (driver === 'mysql') row.primaryKey = true;
+      if (driver === 'mysql' || sqlite) row.primaryKey = true;
     } else if (row.defaultDraft) {
       row.defaultMode = row.defaultDraft.mode === 'null' && !row.nullable ? 'none' : row.defaultDraft.mode;
       row.defaultInput = row.defaultDraft.text; row.defaultDraft = null;
@@ -419,7 +445,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
       labelControl(controls.presets, `${name} · 常用默认值`);
       const precedingPrimary = driver === 'mysql' && rows.slice(0, index).some(other => !other.removed && other.primaryKey);
       controls.identity.disabled = busy || (!row.identity && (!isIdentityType(row.dataType, driver) || precedingPrimary));
-      controls.identity.title = precedingPrimary ? 'MySQL 自增字段必须是主键的第一列' : !isIdentityType(row.dataType, driver) ? '自增仅支持整数类型' : '';
+      controls.identity.title = sqlite ? '自增仅支持单列 INTEGER 主键' : precedingPrimary ? 'MySQL 自增字段必须是主键的第一列' : !isIdentityType(row.dataType, driver) ? '自增仅支持整数类型' : '';
       controls.identity.checked = Boolean(row.identity);
       controls.primaryKey.checked = Boolean(row.primaryKey);
       controls.nullable.checked = Boolean(row.nullable);
@@ -478,7 +504,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     typePopup.replaceChildren();
     input.removeAttribute('aria-activedescendant');
     const options = searchColumnTypes(driver, query, { commonFirst: create });
-    if (!options.length) typePopup.append(node('div', 'column-type-empty', `没有匹配项。仍可直接输入数据库自定义类型：${query}`));
+    if (!options.length) typePopup.append(node('div', 'column-type-empty', sqlite ? '没有匹配项，请选择 SQLite 支持的类型' : `没有匹配项。仍可直接输入数据库自定义类型：${query}`));
     let previousGroup = '';
     for (const option of create ? options : options.slice(0, 24)) {
       if (option.group !== previousGroup) { typePopup.append(node('div', 'column-type-group', option.group)); previousGroup = option.group; }
@@ -494,7 +520,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
       });
       typePopup.append(button); activeTypeOptions.push(button);
     }
-    typePopup.append(node('div', 'column-type-footnote', '输入可筛选类型、关键字或精度；也可直接填写自定义类型'));
+    typePopup.append(node('div', 'column-type-footnote', sqlite ? '自增仅支持单列 INTEGER 主键' : '输入可筛选类型、关键字或精度；也可直接填写自定义类型'));
     typePopup.hidden = false; positionTypeMenu(); updateTypeSelection();
   };
   const update = () => {
@@ -590,18 +616,20 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
         if (key === 'defaultValue') input.placeholder = row.identity ? '数据库自动生成' : '无默认值';
         if (!create && (row.identity || row.generated) && ['dataType', 'defaultValue'].includes(key)) input.title = '自增或生成字段：保留数据库定义，可通过 SQL 编辑器修改';
         input.disabled = Boolean(row.removed || (row.original && driver === 'mysql' && !details.mysql && key !== 'name') ||
+          (sqlite && row.original && key !== 'name') ||
           (row.primaryKey && key === 'nullable') || (!create && (row.identity || row.generated) && ['dataType', 'defaultValue'].includes(key)));
         if (typeTrigger) typeTrigger.disabled = input.disabled;
         input.addEventListener('input', () => {
           if (create) {
             if (key === 'identity') {
-              if (input.checked && driver === 'mysql') for (const other of rows) if (other !== row && other.identity) setIdentity(other, false);
+              if (input.checked && (driver === 'mysql' || sqlite)) for (const other of rows) if (other !== row && other.identity) setIdentity(other, false);
               setIdentity(row, input.checked);
             } else if (key === 'defaultValue') { row.defaultInput = input.value; defaultSql(row); }
             else row[key] = checkbox ? input.checked : input.value;
             if (key === 'primaryKey') {
               if (row.primaryKey) row.nullable = false;
-              else if (driver === 'mysql') setIdentity(row, false);
+              else if (driver === 'mysql' || sqlite) setIdentity(row, false);
+              if (sqlite && row.primaryKey) for (const other of rows) if (other !== row && other.identity) setIdentity(other, false);
             }
             if (key === 'dataType') {
               row.typeParameterError = ''; row.typeParameterDraft = null;
@@ -726,6 +754,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
         tr.append(td);
       }
       const td = node('td'); const remove = node('button', 'quiet-btn', row.removed ? '撤销删除' : '删除'); remove.type = 'button';
+      if (sqlite && row.original?.primaryKey) { remove.disabled = true; remove.title = 'SQLite 不能直接删除主键字段'; }
       remove.addEventListener('click', () => { if (row.original) row.removed = !row.removed; else rows.splice(index, 1); renderRows(); });
       if (canReorder && !row.removed) {
         const actions = node('div', 'structure-column-order');
@@ -755,7 +784,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     update();
   };
   add.addEventListener('click', () => {
-    const row = { name: '', dataType: driver === 'mysql' ? 'varchar(255)' : 'text', nullable: true, defaultValue: '', comment: '' };
+    const row = { name: '', dataType: sqlite ? 'TEXT' : driver === 'mysql' ? 'varchar(255)' : 'text', nullable: true, defaultValue: '', comment: '' };
     rows.push(create ? newCreateRow(row) : row);
     renderRows(); tbody.lastElementChild.querySelector('input').focus();
   });

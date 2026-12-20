@@ -122,6 +122,8 @@ pub struct ObjectConstraint {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlite_schema_version: Option<i64>,
     pub id: String,
     pub schema: String,
     pub name: String,
@@ -319,6 +321,7 @@ pub async fn load_object_details(
         let signature: String = r.get("args");
         let parameters = load_routine_parameters(client, oid, r.get::<_, String>("kind") == "procedure").await?;
         return Ok(ObjectDetails {
+            sqlite_schema_version: None,
             id: r.get("id"),
             schema: schema.clone(),
             name: name.clone(),
@@ -352,6 +355,7 @@ pub async fn load_object_details(
     let qualified = format!("{}.{}", quote_identifier(&schema), quote_identifier(&name));
     let qualified_name = format!("{schema}.{name}");
     let mut details = ObjectDetails {
+        sqlite_schema_version: None,
         id: oid.to_string(),
         schema,
         name,

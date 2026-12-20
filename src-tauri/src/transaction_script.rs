@@ -10,6 +10,7 @@ pub(crate) enum End {
 pub(crate) enum Rollback {
     NotStarted,
     Succeeded,
+    Savepoint,
     Incomplete,
     Failed,
     Unconfirmed,
@@ -29,6 +30,8 @@ pub(crate) struct ScriptError {
     pub(crate) statement: Option<StatementLocation>,
     pub(crate) rollback: Rollback,
     pub(crate) rollback_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) elapsed_ms: Option<f64>,
 }
 
 impl From<String> for ScriptError {
@@ -38,6 +41,7 @@ impl From<String> for ScriptError {
             statement: None,
             rollback: Rollback::NotStarted,
             rollback_detail: None,
+            elapsed_ms: None,
         }
     }
 }
@@ -164,6 +168,8 @@ pub(crate) fn body<T: AsRef<str>>(statements: &[T], mysql: bool) -> Result<(&[T]
 
 pub(crate) fn empty_response(query_id: &str) -> crate::QueryResponse {
     crate::QueryResponse {
+        sqlite_types: None,
+        sqlite_schema_changed: None,
         query_id: query_id.to_string(),
         statement_count: 0,
         columns: vec![],

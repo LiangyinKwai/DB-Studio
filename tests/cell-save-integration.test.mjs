@@ -535,3 +535,34 @@ test('PostgreSQL boolean cell edits normalize saved local values to canonical bo
   assert.equal(await f.runtime.commitCellValue(f.capture(0, 0), 't', false, { confirm: false }), true);
   assert.equal(f.tab.result.rows[0][0], 't');
 });
+
+test('SQLite cell batches rebase sibling drafts on actual RETURNING values and storage classes', async () => {
+  const f = fixture();
+  Object.assign(f.state.profiles[0], { driver: 'sqlite', sqlitePath: '/tmp/first.db' });
+  Object.assign(f.tab.browse, { schema: 'main', database: 'main' });
+  f.tab.result.sqliteTypes = ['titt', 'titt'];
+  f.state.transactionKeys.add('pg\0main');
+  const drafts = [batchDraft(f.capture(0, 1), '00042'), batchDraft(f.capture(), 'shipped')];
+  f.runtime.resultGrid.updateCellEditContexts = (_, fn) => drafts.forEach(fn);
+  f.runtime.call = async (command, { request }) => {
+    assert.equal(command, 'execute_mutation');
+    assert.equal(request.expectedAffectedRows, 1);
+    assert.equal(request.expectedTransaction, true);
+    assert.deepEqual([...request.expectedColumns], ['status', 'id', 'payload', 'tenant_id']);
+    if (f.calls.length === 0) assert.match(request.sql, /"id" IS 9007199254740993/);
+    else assert.match(request.sql, /"id" IS 42 /);
+    const status = f.calls.length ? 'shipped' : 'draft';
+    f.calls.push(request);
+    return { row_count: 1, columns: request.expectedColumns, rows: [[status, '42', ...f.tab.result.rows[0].slice(2)]], sqliteTypes: ['titt'] };
+  };
+  const outcomes = await f.runtime.commitTableCellEdits(drafts);
+  assert.ok(outcomes.every(item => item.saved), JSON.stringify(outcomes));
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.tab.result.rows[0][1], '42');
+  assert.equal(f.tab.result.rows[0][0], 'shipped');
+  assert.equal(f.tab.result.cellEditsInTransaction, true);
+  const stale = f.capture();
+  f.state.profiles[0].sqlitePath = '/tmp/second.db';
+  await assert.rejects(f.runtime.commitCellValue(stale, 'wrong file'), /执行位置已改变/);
+  assert.equal(f.calls.length, 2);
+});

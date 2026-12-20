@@ -6,9 +6,11 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  isolateHistory,
   indentWithTab,
 } from "@codemirror/commands";
-import { keywordCompletionSource, MySQL, PostgreSQL } from "@codemirror/lang-sql";
+import { keywordCompletionSource } from "@codemirror/lang-sql";
+import { connectionEndpoint, driverName, flatCatalog, isMysqlProtocol, sqlDialect, sqliteProfile, workspaceProfile } from "./database-drivers.js";
 import {
   bracketMatching,
   foldGutter,
@@ -61,7 +63,7 @@ import { estimateResultBytes, selectResultsToRelease } from "./query-memory.js";
 import { createCommandPalette } from "./command-palette.js";
 import { matchesWorkspaceSearch, historyTimeLabel, emptyResultAction, runEmptyResultAction } from "./workspace-ux.js";
 import { createSqlExecutionKeymap } from "./sql-shortcuts.js";
-import { getCellEditCapability, buildCellUpdateSql, validateCellDraft, cellColumnName, sqlValueLiteral, sqlTypedValueLiteral } from "./cell-edit.js";
+import { getCellEditCapability, buildCellUpdateSql, buildPrimaryKeyPredicate, validateCellDraft, cellColumnName, sqlValueLiteral, sqlTypedValueLiteral } from "./cell-edit.js";
 import { buildTableDdl } from "./table-ddl.js";
 import { setSelectableText } from "./selectable-text.js";
 import { initDesktopMenu } from "./desktop-menu.js";
@@ -71,11 +73,15 @@ import { createRedisEditor, redisLanguage } from "./redis-editor.js";
 import { resolveRedisDatabase } from "./redis-target.js";
 import { initResultControls } from "./result-controls.js";
 import { initTextInputIme } from "./text-input-ime.js";
-import { browseFilterSql, refreshedFilters } from "./browse-filter.js";
+import { tablePageSql, browseFilterSql, refreshedFilters } from "./browse-filter.js";
 import { writeClipboardText } from "./clipboard.js";
 import { buildCopiedRowsSql, createExport, readTransferFile } from "./data-transfer.js";
 import { mountRowInputShortcuts, readRowInput } from "./row-input.js";
 import { openDataImport } from "./data-import-ui.js";
+import { icon as aiIcon } from "./ai/dialog.js";
+import { openAiSettings } from "./ai/settings.js";
+import { openRepair } from "./ai/repair-ui.js";
+import { canRepair } from "./ai/repair.js";
 import { postgresIcon, redisIcon } from "./driver-icons.js";
 import { mysqlIcon } from "./mysql-icon.js";
 import { mysqlColumns, mysqlDdlTargets, mysqlSqlModeExpectation } from "./mysql-ddl.js";
@@ -214,7 +220,8 @@ const schemaIcon = svgIcon(
 const instanceIcon = svgIcon(
   '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 8h8M8 12h5M8 16h8"/><circle cx="16" cy="12" r="1" fill="currentColor" stroke="none"/>',
 );
-const driverIcon = (driver) => driver === "redis" ? redisIcon : driver === "mysql" ? mysqlIcon : postgresIcon;
+const driverIcons = { sqlite: databaseIcon, mariadb: instanceIcon, redis: redisIcon, mysql: mysqlIcon, postgres: postgresIcon };
+const driverIcon = driver => driverIcons[driver] || postgresIcon;
 // Chamfered connector housings stay legible at sidebar size; only the socket moves.
 const connectionStateIcon = '<svg class="ui-icon connection-state-icon" viewBox="0 0 28 28" aria-hidden="true"><g transform="rotate(-45 14 14)"><path class="connection-cable" d="M2 14h3"/><path class="connection-housing" d="M5 11l2-2h4v10H7l-2-2v-6Z"/><path d="M11 12h3m-3 4h3"/><g class="connection-socket"><path class="connection-housing" d="M17 9h4l2 2v6l-2 2h-4V9Z"/><path class="connection-cable" d="M23 14h3"/><path class="connection-signal" d="M20 12.5v3"/></g></g></svg>';
 const moreDotsIcon = svgIcon('<circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/>');
@@ -703,7 +710,8 @@ function renderQueryTarget(tab = activeExecutionTab()) {
   }
   refs.querySchemaPath.hidden = true;
   const isMysql = profile?.driver === "mysql";
-  if (isMysql && !queryTargetData(tab)) void loadQueryTarget(tab);
+  const isSqlite = profile?.driver === "sqlite";
+  if ((isMysql || isSqlite) && !queryTargetData(tab)) void loadQueryTarget(tab);
   const data = queryTargetData(tab);
   const database = tabDatabase(tab) || data?.context?.database || "";
   const tree = queryTreeSession(tab.connectionId);
@@ -719,17 +727,17 @@ function renderQueryTarget(tab = activeExecutionTab()) {
       value: name, label: name, detail: visible && !visible.has(name) ? "当前数据库已在对象树中隐藏" : "",
     })),
   });
-  if (isMysql && refs.queryTargetIcon.dataset.kind !== "database") {
+  if ((isMysql || isSqlite) && refs.queryTargetIcon.dataset.kind !== "database") {
     refs.queryTargetIcon.dataset.kind = "database";
     refs.queryTargetIcon.innerHTML = databaseIcon;
   }
-  const source = profile ? `${profile.name} / ${isMysql ? database || "未选择数据库" : `DB ${redisTabDatabase(tab)}`}` : "请先从左侧选择连接";
-  const endpoint = profile ? `${profile.host}:${profile.port}${profile.user ? ` · ${profile.user}` : ""}` : "";
+  const source = profile ? `${profile.name} / ${isMysql || isSqlite ? database || "未选择数据库" : `DB ${redisTabDatabase(tab)}`}` : "请先从左侧选择连接";
+  const endpoint = profile ? `${connectionEndpoint(profile)}${profile.user ? ` · ${profile.user}` : ""}` : "";
   const scope = isMysql ? "所选数据库用于解析未限定的表名，可用 数据库.表名 访问同一连接上的其他数据库。" : "";
   const detail = [source, endpoint, scope].filter(Boolean).join("\n");
   refs.querySchema.title = refs.queryTargetBar.title = refs.editorHint.title = refs.tableToolbarTitle.title = detail;
   refs.queryTargetContext.hidden = isMysql;
-  refs.queryTargetContext.textContent = profile ? `DB ${redisTabDatabase(tab)}` : "未绑定连接";
+  refs.queryTargetContext.textContent = isSqlite ? "main" : profile ? `DB ${redisTabDatabase(tab)}` : "未绑定连接";
   refs.queryTargetContext.title = detail;
   refs.queryTargetDetail.textContent = !profile ? tab.connectionId ? "原连接已不可用。SQL 草稿已保留，可复制到新建查询中继续。" : "从左侧选择连接，或在 Schema 上右键新建查询。"
     : data?.error ? `无法确认执行位置：${data.error} · 重新打开下拉列表重试`
@@ -892,6 +900,13 @@ async function call(command, args) {
   return invoke(command, args);
 }
 
+const ai = action => call("ai_request", { action });
+
+async function configureAi() {
+  const result = await openAiSettings(ai);
+  if (result) showToast(result.warning || (result.config.enabled ? "已启用模型建议，每次发送前仍需确认" : "模型设置已保存，AI 建议已关闭"), result.warning ? "error" : "info");
+}
+
 function readActiveTabId() {
   try {
     return localStorage.getItem(`${tabsKey}.active`) || "query-1";
@@ -911,6 +926,7 @@ const state = {
   disconnectingConnections: new Set(),
   treeSessions: new Map(),
   transactionKeys: new Set(),
+  sqliteSchemaTransactions: new Set(),
   queryTargets: new Map(),
   queryDatabaseLists: new Map(),
   queryTargetNavigation: null,
@@ -998,7 +1014,7 @@ function completionConfig(tab, explicitNamespaces, additionalObjects) {
   );
   return { schema,
     defaultSchema, visibleNamespaces, driver,
-    dialect: driver === "mysql" ? MySQL : PostgreSQL };
+    dialect: sqlDialect(driver) };
 }
 
 async function loadQueryCatalog(tab) {
@@ -1135,6 +1151,10 @@ function makeEditorState(tab) {
           const currentTab = activeTab();
           if (!currentTab) return;
           currentTab.sql = update.state.doc.toString();
+          if (currentTab.executionSummary?.failure?.repair) {
+            delete currentTab.executionSummary.failure.repair;
+            refs.executionSummaryRows.querySelector(".kb-fix")?.remove();
+          }
           if (!currentTab.sql.trim()) queueMicrotask(() => {
             if (!update.view.state.doc.toString().trim()) closeCompletion(update.view);
           });
@@ -1177,7 +1197,7 @@ function completeRedis(context) { return redisCompletionSource(context, cachedRe
 function editorLanguageExtension(tab = activeTab()) {
   const profile = state.profiles.find((item) => item.id === tab?.connectionId);
   if (profile?.driver === "redis") return [redisLanguage, EditorState.languageData.of(() => [{ autocomplete: completeRedis }])];
-  const dialect = profile?.driver === "mysql" ? MySQL : PostgreSQL;
+  const dialect = sqlDialect(profile?.provider || profile?.driver);
   const completeKeywords = keywordCompletionSource(dialect, true, sqlKeywordCompletion);
   return [dialect.language,
     dialect.language.data.of({ autocomplete: completeCatalog }),
@@ -1216,7 +1236,7 @@ const connectionGroups = createConnectionGroups({
 });
 function renderConnections() {
   const query = refs.connectionSearch.value;
-  const profiles = state.profiles.filter(profile => matchesWorkspaceSearch(query, profile.name, profile.driver, profile.host, profile.database, profile.port, connectionGroups.nameFor(profile.id)));
+  const profiles = state.profiles.filter(profile => matchesWorkspaceSearch(query, profile.name, profile.driver, driverName(profile), profile.sqlitePath, profile.host, profile.database, profile.port, connectionGroups.nameFor(profile.id)));
   refs.connectionCount.textContent = query.trim() ? `${profiles.length}/${state.profiles.length}` : String(state.profiles.length);
   refs.connectionSearch.disabled = !state.profiles.length;
   refs.connectionList.innerHTML = !state.profiles.length
@@ -1225,12 +1245,12 @@ function renderConnections() {
       ? '<div class="small-empty">没有找到匹配的连接<br/><button data-clear-connection-search>清除搜索</button></div>'
       : connectionGroups.render(profiles, (profile) => {
         const status = state.connectionStatuses[profile.id] || "idle";
-        const driver = profile.driver === "redis" ? "Redis" : profile.driver === "mysql" ? "MySQL" : "PostgreSQL";
+        const driver = driverName(profile);
         const statusLabel = { connected: "已连接", connecting: "连接中", error: "连接失败", idle: "未连接" }[status];
         const toggleLabel = status === "connected" ? "断开连接" : status === "connecting" ? "连接中" : "连接";
         const toggleIcon = connectionStateIcon;
-        const description = `${driver} · ${profile.host}:${profile.port}${profile.database ? ` / ${profile.database}` : ""}`;
-        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}</span> · ${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">•••</button></div>`;
+        const description = `${driver} · ${connectionEndpoint(profile)}${profile.database && profile.driver !== "sqlite" ? ` / ${profile.database}` : ""}`;
+        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.provider || profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.provider || profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}</span> · ${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">•••</button></div>`;
       }, query);
   refs.connectionMode.textContent = state.activeConnectionId
     ? {
@@ -1251,12 +1271,12 @@ function renderConnections() {
   refs.addQueryTab.title = shortcut(`${actionLabel} (⌘ T)`);
   refs.addQueryTab.setAttribute("aria-label", actionLabel);
   refs.welcomeQueryLabel.textContent = refs.welcomeShortcutLabel.textContent = actionLabel;
-  const activeDriverLabel = active?.driver === "redis" ? "Redis" : active?.driver === "mysql" ? "MySQL" : "PostgreSQL";
+  const activeDriverLabel = driverName(active);
   refs.headerContext.textContent = active
     ? `浏览实例：${active.name} · ${activeDriverLabel}`
     : "数据库工作区";
   refs.headerContext.title = refs.headerContext.textContent;
-  const host = active?.host ?? "";
+  const host = active?.sqlitePath || active?.host || "";
   refs.serverInfo.textContent = host;
   refs.serverInfo.title = host;
   refs.disconnectConnection.disabled =
@@ -1264,9 +1284,7 @@ function renderConnections() {
   if (refs.workspaceStats) refs.workspaceStats.textContent = active ? activeDriverLabel : "本地工作区";
   if (refs.editorHint && !activeTab()) refs.editorHint.textContent = active?.driver === "redis"
     ? "Redis 命令 · 只读锁定后仅允许安全读取命令"
-    : active?.driver === "mysql"
-      ? "MySQL · 选中 SQL 可单独执行"
-      : "PostgreSQL · 选中 SQL 可单独执行";
+    : `${activeDriverLabel} · 选中 SQL 可单独执行`;
   if (refs.collapseTree) {
     refs.collapseTree.disabled = state.connectionStatuses[state.activeConnectionId] !== "connected";
     const label = active?.driver === "redis" ? "收起所有 Redis 数据库" : "收起所有数据库和 Schema";
@@ -1279,7 +1297,7 @@ function renderConnections() {
     refs.refreshSchema.setAttribute("aria-label", label);
   }
   if (refs.objectSearch) {
-    const label = active?.driver === "redis" ? "搜索 Redis key" : active?.driver === "mysql" ? "搜索数据库或对象" : "搜索数据库、Schema 或对象";
+    const label = active?.driver === "redis" ? "搜索 Redis key" : flatCatalog(active?.driver) ? "搜索数据库或对象" : "搜索数据库、Schema 或对象";
     refs.objectSearch.placeholder = `${label}…`;
     refs.objectSearch.setAttribute("aria-label", label);
     refs.objectSearch.title = active?.driver === "redis" ? "" : "展开数据库后可搜索库内对象";
@@ -1298,7 +1316,7 @@ async function loadConnections({ restore = true } = {}) {
     return;
   }
   try {
-    state.profiles = orderConnections(await call("list_connections"), readConnectionOrder());
+    state.profiles = orderConnections((await call("list_connections")).map(workspaceProfile), readConnectionOrder());
     if (!state.activeConnectionId) renderTree();
     // Missing profiles must never delete restored SQL drafts. Their original
     // binding stays visible and runQuery refuses to execute until it exists.
@@ -1373,7 +1391,7 @@ async function restoreTreeSession(session, profile, request, redisRequest) {
     if (state.redisSearchScope === 'all' && pendingRedis.length) await searchAllRedisDatabases(profile.id, redisRequest);
     else await Promise.all([...state.redisExpanded].filter((database) => pendingRedis.includes(database) || !state.redisPages.get(database)?.loaded)
       .map((database) => loadRedisKeys(database, 0, redisPatternFor(database), profile.id, redisRequest)));
-  } else if (profile.driver === "mysql") {
+  } else if (flatCatalog(profile.driver)) {
     await Promise.all([...state.expandedDatabases].filter(database => databaseTreeExpanded(database, profile.driver)).map(database => {
       state.schemasByDatabase.set(database, [{ name: database }]);
       state.visibleSchemasByDatabase.set(database, new Set([database]));
@@ -1495,7 +1513,7 @@ async function selectConnection(id) {
     const customized = available.filter(name => saved?.has(name));
     state.databaseVisibilityCustomized = customized.length > 0 && customized.length < available.length;
     state.visibleDatabases = new Set(state.databaseVisibilityCustomized ? customized : available);
-    if (profile.driver !== "mysql") resolveInitialQueryDatabases(profile, [...state.visibleDatabases]);
+    if (profile.driver === "postgres") resolveInitialQueryDatabases(profile, [...state.visibleDatabases]);
     renderTree();
     renderTabs();
     return request === state.schemaRequest && state.activeConnectionId === id;
@@ -1591,7 +1609,7 @@ function renderSchemaPicker() {
   if (visible.size) refs.schemaPickerError.textContent = "";
 }
 function openSchemaPicker(database) {
-  if (driverForConnection(state.activeConnectionId) === "mysql") return;
+  if (flatCatalog(driverForConnection(state.activeConnectionId))) return;
   const schemas = state.schemasByDatabase.get(database) || [];
   if (!schemas.length) return;
   state.schemaPickerDatabase = database;
@@ -1816,7 +1834,7 @@ function databaseTreeExpanded(database, driver = driverForConnection(state.activ
 function defaultDatabaseBadge(database) {
   return database.current ? '<small class="tree-default-database" title="默认数据库">默认</small>' : '';
 }
-function mysqlDatabaseTree(database, query) {
+function flatDatabaseTree(database, query, driver) {
   const key = schemaKey(database.name, database.name);
   const loaded = state.objectsBySchema.has(key), objects = state.objectsBySchema.get(key) || [];
   const loading = state.objectRequests.has(key), error = state.schemaErrors.get(database.name);
@@ -1832,7 +1850,7 @@ function mysqlDatabaseTree(database, query) {
   if (loaded) {
     const filter = databaseMatch ? "" : query;
     if (query && !objects.some(object => objectMatchesSearch(object, filter))) parts.push('<div class="tree-status">没有匹配的对象</div>');
-    parts.push(sqlObjectCategories(database.name, database.name, objects, query, "mysql", filter));
+    parts.push(sqlObjectCategories(database.name, database.name, objects, query, driver, filter));
   }
   parts.push('</div></details>');
   return parts.join("");
@@ -1843,7 +1861,7 @@ function postgresTreeObjects(database, schema) {
 function treeBrowsingHint() {
   const driver = driverForConnection(state.activeConnectionId);
   if (driver === "redis") return "展开逻辑库，浏览 Redis 键";
-  return driver === "mysql" ? "展开数据库，浏览表和视图" : "展开数据库和 schema，浏览对象";
+  return flatCatalog(driver) ? "展开数据库，浏览表和视图" : "展开数据库和 schema，浏览对象";
 }
 function replaceObjectTreeRows(html) {
   const tree = refs.objectTree;
@@ -1868,16 +1886,16 @@ function renderTree() {
     renderRedisTree();
     return;
   }
-  refs.objectTree.dataset.driver = activeProfile?.driver || "";
+  refs.objectTree.dataset.driver = activeProfile?.provider || activeProfile?.driver || "";
   const query = refs.objectSearch.value.trim().toLowerCase();
   if (!activeProfile) {
     const hasProfiles = state.profiles.length > 0;
     refs.objectTree.innerHTML = `<div class="tree-welcome"><span class="database-icon">${databaseIcon}</span><strong>数据库对象</strong><p>${hasProfiles ? "选择连接后，可浏览表、视图或 Redis 键。" : "添加连接后，可在这里浏览数据库对象。"}</p><button class="quiet-btn" data-tree-connect>${hasProfiles ? "选择连接" : "新建连接"}</button></div>`;
     return;
   }
-  const driverLabel = activeProfile?.driver === "mysql" ? "MySQL" : "PostgreSQL";
+  const driverLabel = driverName(activeProfile);
   const chunks = [
-    `<div class="tree-root" tabindex="0" aria-label="数据库实例"><span class="database-icon driver-tree-icon">${driverIcon(activeProfile?.driver)}</span><span class="tree-label">${driverLabel} 数据库</span><small>${state.visibleDatabases.size || "—"}</small><button class="icon-btn tree-root-action" data-display-databases title="选择显示的数据库">${moreDotsIcon}</button></div>`,
+    `<div class="tree-root" tabindex="0" aria-label="数据库实例"><span class="database-icon driver-tree-icon">${driverIcon(activeProfile.provider || activeProfile.driver)}</span><span class="tree-label">${driverLabel} 数据库</span><small>${state.visibleDatabases.size || "—"}</small><button class="icon-btn tree-root-action" data-display-databases title="选择显示的数据库">${moreDotsIcon}</button></div>`,
   ];
   if (!state.activeConnectionId || state.connectionStatuses[state.activeConnectionId] !== "connected") {
     chunks.push(`<div class="tree-status">连接后加载 ${driverLabel} 数据库</div>`);
@@ -1897,8 +1915,8 @@ function renderTree() {
     if (!state.visibleDatabases.has(database.name)) continue;
     const system = isSystemDatabase(database.name, activeProfile.driver);
     const rows = system ? systemRows : chunks;
-    if (activeProfile.driver === "mysql") {
-      const html = mysqlDatabaseTree(database, query);
+    if (flatCatalog(activeProfile.driver)) {
+      const html = flatDatabaseTree(database, query, activeProfile.driver);
       if (html) {
         rows.push(html);
         if (system) systemCount++;
@@ -1983,14 +2001,7 @@ function renderTree() {
       node.addEventListener("toggle", () => {
         syncTreeToggle(node.querySelector('summary'), node.open);
         if (!currentTree(node) || node.closest('.system-databases')?.open === false || node.hasAttribute('data-search-expanded')) return;
-        const database = node.dataset.database;
-        if (!database) return;
-        if (node.open) {
-          state.expandedDatabases.add(database);
-          void loadExpandedDatabase(database, activeProfile.driver);
-        } else {
-          state.expandedDatabases.delete(database);
-        }
+        syncDatabaseExpansion(node, activeProfile.driver);
       });
     });
   refs.objectTree
@@ -2011,8 +2022,20 @@ function renderTree() {
       });
     });
 }
+function syncDatabaseExpansion(node, driver) {
+  const database = node.dataset.database;
+  if (!database || node.hasAttribute("data-search-expanded")) return;
+  if (!node.open) {
+    state.expandedDatabases.delete(database);
+    return;
+  }
+  // Redrawing open <details> dispatches another toggle, even after a failed load.
+  if (state.expandedDatabases.has(database) && state.schemaErrors.has(database)) return;
+  state.expandedDatabases.add(database);
+  void loadExpandedDatabase(database, driver);
+}
 function loadExpandedDatabase(database, driver) {
-  if (driver === "mysql") {
+  if (flatCatalog(driver)) {
     state.schemasByDatabase.set(database, [{ name: database }]);
     state.visibleSchemasByDatabase.set(database, new Set([database]));
     return loadSchemaObjects(database, database);
@@ -2057,6 +2080,10 @@ function toggleTreeRow(row, expanded) {
   const current = isCategory ? row.getAttribute('aria-expanded') === 'true' : row.parentElement.open;
   const next = expanded ?? !current;
   if (!setTreeRowExpanded(row, next)) return;
+  // A search can replace the row before the browser delivers its toggle event.
+  if (row.matches(".tree-database > summary")) {
+    syncDatabaseExpansion(row.parentElement, driverForConnection(state.activeConnectionId));
+  }
   if (isCategory) {
     const target = treeTargetFromNode(row);
     const key = JSON.stringify([target.database, target.schema, target.kind]);
@@ -2482,7 +2509,7 @@ function applyRedisValueResult(tab, value, connectionId, database = redisTabData
 }
 async function loadSchemas(database, connectionId = state.activeConnectionId, request = state.schemaRequest) {
   if (request !== state.schemaRequest || state.activeConnectionId !== connectionId) return false;
-  if (driverForConnection(connectionId) === "mysql") {
+  if (flatCatalog(driverForConnection(connectionId))) {
     state.schemasByDatabase.set(database, [{ name: database }]);
     state.visibleSchemasByDatabase.set(database, new Set([database]));
     return loadSchemaObjects(database, database, { force: true });
@@ -2567,12 +2594,12 @@ async function loadSchemaObjects(database, schemaName, { force = false } = {}) {
       const objects = await call("get_schema_objects", { connectionId, schemaName, database });
       if (!isCurrent()) return false;
       state.objectsBySchema.set(key, objects.map((object) => ({ ...object, database })));
-      if (driverForConnection(connectionId) === "mysql") state.schemaErrors.delete(database);
+      if (flatCatalog(driverForConnection(connectionId))) state.schemaErrors.delete(database);
       return true;
     } catch (error) {
       if (isCurrent()) {
-        if (driverForConnection(connectionId) === "mysql") state.schemaErrors.set(database, errorText(error));
-        showToast(`读取 ${database}${driverForConnection(connectionId) === "mysql" ? "" : `.${schemaName}`} 失败：${errorText(error)}`, "error");
+        if (flatCatalog(driverForConnection(connectionId))) state.schemaErrors.set(database, errorText(error));
+        showToast(`读取 ${database}${flatCatalog(driverForConnection(connectionId)) ? "" : `.${schemaName}`} 失败：${errorText(error)}`, "error");
       }
       return false;
     } finally {
@@ -2668,9 +2695,10 @@ function renderTabs() {
   const tab = activeExecutionTab();
   updateRunButton(tab);
   renderQueryTarget(tab);
-  const activeDriver = state.profiles.find((profile) => profile.id === tab?.connectionId)?.driver;
+  const tabProfile = state.profiles.find((profile) => profile.id === tab?.connectionId);
+  const activeDriver = tabProfile?.driver;
   if (tab && activeDriver !== "redis") {
-    refs.editorHint.textContent = `${activeDriver === "mysql" ? "MySQL" : "PostgreSQL"} · ${queryTargetDescription(tab, { showVisibility: true })} · 选中 SQL 可单独执行`;
+    refs.editorHint.textContent = `${driverName(tabProfile)} · ${queryTargetDescription(tab, { showVisibility: true })} · 选中 SQL 可单独执行`;
   }
   const isRedis = activeDriver === "redis";
   refs.transactionState.hidden = true;
@@ -2768,7 +2796,7 @@ function renderWorkspaceMode(tab = activeExecutionTab()) {
   const transactionButtons = [refs.transactionState, refs.beginTransaction, refs.commitTransaction, refs.rollbackTransaction];
   if (tableView && refs.beginTransaction.parentElement !== refs.tableTransactionActions) refs.tableTransactionActions.append(...transactionButtons);
   else if (!tableView && refs.beginTransaction.parentElement !== refs.queryToolbar) refs.queryTransactionAnchor.after(...transactionButtons);
-  refs.tableTransactionActions.hidden = !tableView || !['postgres', 'mysql'].includes(driverForTab(tab));
+  refs.tableTransactionActions.hidden = !tableView || !['postgres', 'mysql', 'sqlite'].includes(driverForTab(tab));
   refs.refreshTableData.hidden = !objectView;
   document.body.classList.toggle("table-browse-mode", tableView);
   if (refs.queryToolbar) refs.queryToolbar.hidden = !tab || tableView || Boolean(tab?.console);
@@ -2787,7 +2815,7 @@ function renderWorkspaceMode(tab = activeExecutionTab()) {
     if (refs.openTableSql) refs.openTableSql.hidden = Boolean(tab.redisKey);
     refs.viewTableDdl.hidden = !canViewObjectDdl(browse);
     if (refs.refreshTableData) {
-      refs.refreshTableData.disabled = Boolean(tab.running || tab.refreshing || tab.structurePending || cellWritePending(tab));
+      refs.refreshTableData.disabled = Boolean(tab.running || tab.refreshing || tab.structurePending || tab.resolvingTarget || tab.confirming || cellWritePending(tab));
       refs.refreshTableData.title = tab.outputTab === 'structure' ? `刷新${structureNoun(browse)}` : '刷新数据';
       refs.refreshTableData.setAttribute('aria-label', refs.refreshTableData.title);
     }
@@ -2869,6 +2897,7 @@ function bindUnboundQuery(profile) {
   }
   const postgres = (profile.driver || "postgres") === "postgres";
   tab.connectionId = profile.id;
+  if (profile.driver === "sqlite") tab.mode = "read";
   tab.database = postgres ? null : profile.database || null;
   tab.awaitingDatabase = tab.chooseInitialDatabase = postgres;
   tab.schema = null;
@@ -2934,7 +2963,7 @@ function addTab(sql = "", connectionId, browse = null, options = {}) {
     database: redisDb === null ? database : String(redisDb),
     redisDb,
     schema: options.schema ?? browse?.schema ?? defaultSchema ?? null,
-    mode: options.mode === "read" ? "read" : "write",
+    mode: options.mode === "read" || (!options.mode && profile?.driver === "sqlite") ? "read" : "write",
     browse: tabBrowse,
     tableView: Boolean(tabBrowse),
     openedObject,
@@ -3023,6 +3052,53 @@ function trimResultMemory(current) {
   }
 }
 
+function repairFailedSql(failure) {
+  const tab = activeTab(), captured = failure?.repair;
+  if (!captured) return;
+  const { document: original, range, target, sql, offset, selected, readOnly, transactionScript, path } = captured;
+  const { connectionId, database, schema } = target;
+  const current = () => activeExecutionTab() === tab && tab.executionSummary?.failure === failure &&
+    failure.repair === captured && !tab.running && !tab.browse && tab.connectionId === connectionId &&
+    (tabDatabase(tab) || 'main') === database && tabSchema(tab) === schema && (tab.mode !== 'write') === readOnly &&
+    state.profiles.some(p => p.id === connectionId && p.driver === 'sqlite' && p.sqlitePath === path) &&
+    state.connectionStatuses[connectionId] === 'connected' && state.editor.state.doc.eq(original);
+  const manual = () => state.transactionKeys.has(transactionKey(connectionId, database));
+  const guard = () => {
+    if (!current()) throw Error("原语句或连接已改变，请重新执行以获取最新诊断");
+    if (manual()) throw Error("请先提交或回滚手动事务，再重新预演");
+  };
+  if (!current()) return showToast("原语句或连接已改变，请重新执行以获取最新诊断", "error");
+  const { from, to } = range;
+  const failedSql = original.sliceString(from, to);
+  openRepair({
+    ai, original: failedSql, failure, current, manual: manual(), batch: sql !== failedSql,
+    loadObjects: () => call("get_schema_objects", { connectionId, database, schemaName: "main" }),
+    preview: async (replacement, queryId) => {
+      guard();
+      return call("preview_sqlite_repair", {
+        request: { ...target, sql, queryId, readOnly, transactionScript, sqliteBatch: true, expectedTransaction: false },
+        patch: { from: from - offset, to: to - offset, sql: replacement },
+      });
+    },
+    cancel: queryId => call("cancel_query", { queryId }).catch(() => {}),
+    apply: replacement => {
+      guard();
+      const anchor = selected ? offset : from + replacement.length;
+      const head = selected ? offset + sql.length + replacement.length - (to - from) : anchor;
+      state.editor.dispatch({
+        changes: { from, to, insert: replacement }, selection: { anchor, head },
+        effects: EditorView.scrollIntoView(from, { y: "center" }), annotations: isolateHistory.of("full"),
+      });
+      tab.executionSummary = null;
+      tab.error = false;
+      tab.message = "修复已写回编辑器，尚未在原库执行。可撤销或核对后手动运行。";
+      renderOutput();
+      requestAnimationFrame(() => { if (activeTab() === tab) state.editor.focus(); });
+      showToast("已写回编辑器，尚未执行");
+    },
+  });
+}
+
 let executionDetails = null;
 function openExecutionDetails(trigger, sql, failure) {
   executionDetails = { trigger, pointerDismissal: false };
@@ -3034,6 +3110,11 @@ function openExecutionDetails(trigger, sql, failure) {
   refs.executionDiagnostic.hidden = refs.copyExecutionError.hidden = !failure;
   refs.executionErrorMessage.textContent = failure?.detail || "";
   refs.executionDetailsSql.textContent = sql;
+  refs.repairExecution.hidden = !failure?.repair;
+  refs.repairExecution.onclick = () => {
+    refs.executionDetailsModal.close();
+    repairFailedSql(failure);
+  };
   trigger.focus({ preventScroll: true });
   refs.executionDetailsModal.showModal();
   refs.executionDetailsBody.scrollTop = 0;
@@ -3058,16 +3139,39 @@ function renderExecutionSummary(summary) {
   if (state.renderedExecutionSummary === summary) return;
   state.renderedExecutionSummary = summary;
   refs.executionSummaryRows.replaceChildren();
+  refs.summaryPager.hidden = true;
+  refs.summaryPager.replaceChildren();
   refs.executionSummary.classList.toggle("has-failure", Boolean(summary?.failure));
   if (!summary) return;
   const rows = document.createDocumentFragment();
   const failure = summary.failure;
-  for (const [index, statement] of summary.statements.entries()) {
+  const pageSize = 100;
+  const start = summary.start || 0;
+  const end = Math.min(start + pageSize, summary.statements.length);
+  if (summary.statements.length > pageSize) {
+    const jump = (label, next) => {
+      const button = document.createElement("button");
+      button.className = "quiet-btn";
+      button.textContent = label;
+      button.disabled = next < 0 || next >= summary.statements.length;
+      button.addEventListener("click", () => {
+        summary.start = next;
+        state.renderedExecutionSummary = null;
+        renderExecutionSummary(summary);
+      });
+      return button;
+    };
+    refs.summaryPager.hidden = false;
+    refs.summaryPager.append(jump("上一页", start - pageSize), `${start + 1}–${end} / ${summary.statements.length}`, jump("下一页", end));
+  }
+  for (let index = start; index < end; index++) {
+    const statement = summary.statements[index];
     const { sql, elapsed_ms, row_count, has_result_set, truncated } = statement;
     const row = document.createElement("tr");
     rows.append(row);
     row.insertCell().textContent = failure ? String(failure.number ?? "—") : String(index + 1);
-    renderSummaryPreview(row.insertCell(), sql, "查看 SQL", button => openExecutionDetails(button, sql));
+    const previewOnly = !failure && sql.endsWith("…") && driverForTab() === "sqlite";
+    renderSummaryPreview(row.insertCell(), sql, previewOnly ? "查看片段" : "查看 SQL", button => openExecutionDetails(button, sql));
     row.insertCell().textContent = `${Number(elapsed_ms).toFixed(1)} ms`;
     const status = row.insertCell();
     if (failure) {
@@ -3076,7 +3180,17 @@ function renderExecutionSummary(summary) {
       // Keep the server's diagnostic and code visible in the compact result cell.
       const diagnostic = failure.number == null ? failure.message
         : failure.message.replace(/^第 \d+ 条 (?:MySQL )?SQL 执行失败(?:[:：]\s*(?:Server error:\s*)?)?/u, "");
-      renderSummaryPreview(row.insertCell(), diagnostic, "详情", button => openExecutionDetails(button, sql, failure));
+      const detail = row.insertCell();
+      renderSummaryPreview(detail, diagnostic, "详情", button => openExecutionDetails(button, sql, failure));
+      if (failure.repair) {
+        const fix = document.createElement("button");
+        fix.className = "kb-link kb-fix";
+        fix.type = "button";
+        fix.setAttribute("aria-haspopup", "dialog");
+        fix.append(aiIcon("WandSparkles", 14), "AI 修复");
+        fix.addEventListener("click", () => repairFailedSql(failure));
+        detail.firstElementChild.append(fix);
+      }
       continue;
     }
     status.textContent = "成功";
@@ -3149,7 +3263,8 @@ function renderOutput() {
   refs.redisConsolePanel.hidden = true;
   const result = tab.result;
   const sqlQuery = isSqlQueryTab(tab);
-  resultGrid.viewport.setAttribute("aria-readonly", String(tab.mode !== "write" || (!tab.browse && !result.editTable && !tab.redisKey)));
+  resultGrid.viewport.setAttribute("aria-readonly", String(tab.mode !== "write" || (!tab.browse && !result.editTable && !tab.redisKey) ||
+    (driverForTab(tab) === "sqlite" && (!sqliteGridTable(tab) || !tab.browse.primaryKeys?.length))));
   const mode = tab.structureOnly ? "structure" : tab.outputTab === "message" ? "message" : "result";
   const summary = mode === "message" ? tab.executionSummary || null : null;
   renderWorkspaceMode(tab);
@@ -3249,13 +3364,17 @@ function renderOutput() {
       ? `${source} · 查询已取消`
     : tab.error
       ? tab.executionSummary?.failure
-        ? `${tab.executionSummary.failure.unknown ? "执行结果未知" : "执行失败"} · ${summary ? `${summary.elapsedMs.toFixed(1)} ms` : "查看摘要"}`
+        ? `${tab.executionSummary.failure.unknown ? "执行结果未知" : "执行失败"}${tab.executionSummary.failure.line ? ` · 第 ${tab.executionSummary.failure.line} 行` : ""}${tab.executionSummary.failure.rollback ? ` · ${tab.executionSummary.failure.rollback}` : ""} · ${summary ? `${summary.elapsedMs.toFixed(1)} ms` : "查看摘要"}`
         : `${source} · 查询失败，查看消息`
       : summary
         ? `${summary.count} 条语句 · ${Number(summary.elapsedMs || 0).toFixed(1)} ms${summary.outcome ? ` · ${summary.outcome}` : ""}`
       : !result.executed
         ? "尚未执行查询"
         : `${sqlQuery ? "" : `${source} · `}${Number(result.elapsedMs || 0).toFixed(1)} ms${rowStatus}${result.truncated ? !tab.redisKey && driverForTab(tab) === "redis" ? " · 当前为部分输出，复制/导出仅包含预览" : result.truncatedReason === 'redis_result_size' ? ' · 当前值已截断，仅可查看/导出预览；请分段读取' : result.truncatedReason === 'redis_preview' ? ` · 当前为部分预览${Number.isFinite(tab.redisTotalCount) ? `（共 ${tab.redisTotalCount} 项）` : ''}，可在控制台继续读取` : ` · 已达${result.truncatedReason === "result_size" ? " 8 MiB" : " 1000 行"}上限` : ""}${tab.browse?.orderNotice ? ` · ${tab.browse.orderNotice}` : ""}`;
+  if (mode === "result" && sqlQuery && driverForTab(tab) === "sqlite" && tab.executionSummary?.count > 1 && !tab.error) {
+    const { count, outcome } = tab.executionSummary;
+    refs.resultMeta.textContent += ` · ${count} 条语句，显示末条结果${outcome ? ` · ${outcome}` : ""}`;
+  }
   refs.resultMeta.title = refs.resultMeta.textContent;
   if (driverForTab(tab) === 'redis' && tab.redisKey != null && result.executed && !tab.error) {
     const ttl = tab.redisTtl;
@@ -3271,24 +3390,29 @@ function renderOutput() {
     mode !== "result" || !result.columns.length;
   refs.resultMore.disabled = refs.copyResults.disabled;
   const transferDriver = driverForTab(tab);
-  const transferTable = Boolean(tab.browse && ["table", "partitioned_table"].includes(tab.browse.kind) && ["postgres", "mysql"].includes(transferDriver));
+  const sqliteTable = transferDriver === "sqlite" && sqliteGridTable(tab);
+  const transferTable = sqliteTable || Boolean(tab.browse && ["table", "partitioned_table"].includes(tab.browse.kind) && ["postgres", "mysql"].includes(transferDriver));
+  refs.exportWholeTable.hidden = refs.exportScopeDivider.hidden = !sqliteTable;
+  refs.exportWholeTable.disabled = !sqliteTable || Boolean(tab.exporting || tab.running || tab.refreshing || tab.paging || cellWritePending(tab));
   refs.resultMoreMenu.querySelectorAll('[data-export-format]').forEach(button => {
+    const format = button.dataset.exportFormat.toUpperCase();
+    const label = sqliteTable ? `导出${resultGrid.selected.size || resultGrid.selectedColumns?.size ? "选区" : "当前页"} ${format}` : `导出 ${format}`;
+    if (button.textContent !== label) button.textContent = label;
     button.disabled = refs.copyResults.disabled || (button.dataset.exportFormat === "sql" && !transferTable);
     if (button.dataset.exportFormat === "sql") button.title = transferTable ? "导出 INSERT 语句" : "请从数据表导出 SQL";
   });
-  refs.dataImportButton.disabled = !tab.connectionId || !["postgres", "mysql"].includes(transferDriver) || Boolean(tab.running || tab.paging || tab.refreshing || cellWritePending(tab));
+  refs.dataImportButton.disabled = !tab.connectionId || !["postgres", "mysql", "sqlite"].includes(transferDriver) || Boolean(tab.running || tab.paging || tab.refreshing || cellWritePending(tab));
+  refs.dataImportButton.title = transferDriver === 'sqlite' && transferTable ? '智能导入 · 字段映射与副本预演' : '导入数据';
   refs.dataImportMenu.querySelectorAll('[data-import-format]').forEach(button => {
     button.disabled = button.dataset.importFormat !== "sql" && (!transferTable || tab.mode !== "write" || tab.result.transactionRolledBack || tab.result.transactionOutcomeUnknown);
   });
   refs.resultSelection.hidden = mode !== "result" || !(resultGrid.selected.size || resultGrid.selectedColumns?.size);
-  const editableTable = Boolean(
-    tab.mode === "write" && tab.browse && ["table", "partitioned_table"].includes(tab.browse.kind),
-  );
+  const editableTable = tab.mode === "write" && transferTable;
   const selectedRows = typeof resultGrid.getSelectedRows === "function"
     ? resultGrid.getSelectedRows()
     : [];
   const hasPrimaryKey = Boolean(tab.browse?.primaryKeys?.length);
-  refs.saveTableChanges.hidden = refs.discardTableChanges.hidden = mode !== "result" || !(tab.browse || result.editTable || tab.redisKey);
+  refs.saveTableChanges.hidden = refs.discardTableChanges.hidden = (transferDriver === "sqlite" && (!sqliteTable || !hasPrimaryKey)) || mode !== "result" || !(tab.browse || result.editTable || tab.redisKey);
   resultGrid.updateFooter();
   if (refs.newRow) {
     refs.newRow.hidden = !editableTable || mode !== "result";
@@ -3515,7 +3639,7 @@ function renderStructure(details, tab) {
   }
   const toolbar = document.createElement("div");
   toolbar.className = "structure-actions";
-  if (object) {
+  if (object && (driverForTab(tab) !== "sqlite" || details.kind === "table")) {
     if (["table", "partitioned_table"].includes(details.kind)) {
       const edit = document.createElement("button");
       edit.className = "primary-btn";
@@ -3626,8 +3750,7 @@ async function inspectObject(object, { connectionId = state.activeConnectionId, 
   return false;
 }
 function browseSql(browse) {
-  const driver = driverForBrowse(browse);
-  return `SELECT *\nFROM ${quoteIdentForDriver(browse.schema, driver)}.${quoteIdentForDriver(browse.name, driver)}\nLIMIT ${browse.pageSize + 1} OFFSET ${browse.page * browse.pageSize};`;
+  return tablePageSql(browse, driverForBrowse(browse));
 }
 function objectFromTreeRow(row) {
   if (!row) return null;
@@ -3746,6 +3869,11 @@ function prepareObjectContextMenu(target) {
       if (driver === "mysql") actions.add("mysql-characters");
     }
   }
+  if (driver === "sqlite") {
+    if (target.type === "root") actions.add("refresh-databases");
+    if (target.type === "database") { actions.add("refresh-database"); actions.add("new-database-query"); actions.add("create-table"); }
+    for (const action of ["create-view", "edit-view", "rename-table", "clear-table", "drop-table"]) actions.delete(action);
+  }
   for (const button of contextMenuActionButtons()) {
     button.setAttribute("role", "menuitem");
     button.hidden = !actions.has(button.dataset.contextAction);
@@ -3772,7 +3900,7 @@ function contextObjectDdl(object, details, driver) {
   const definition = details?.definition?.trim();
   if (definition) {
     if (["view", "materialized_view"].includes(object.kind)) {
-      if (driver === "mysql" && /^CREATE\s/i.test(definition)) return definition.endsWith(";") ? definition : `${definition};`;
+      if (flatCatalog(driver) && /^CREATE\s/i.test(definition)) return definition.endsWith(";") ? definition : `${definition};`;
       if (object.kind === "materialized_view" && driver === "postgres") {
         return `CREATE MATERIALIZED VIEW ${qualified} AS\n${definition.replace(/;\s*$/, "")};`;
       }
@@ -4337,6 +4465,19 @@ async function submitContextObjectAction(pending, name) {
   return { message: plan.success + (refreshError ? "；目录刷新失败，请手动刷新，不要重复执行" : ""), refreshError };
 }
 
+// A visual edit/import is bound to the catalog that was used to build its SQL.
+// The backend re-checks that snapshot inside the same savepoint as the writes.
+function sqliteTableGuard(details) {
+  if (!details?.definition || details.kind !== "table" || details.schema !== "main") {
+    throw new Error("无法确认 SQLite 表定义，请刷新表结构后重试");
+  }
+  return {
+    expectedSqliteTable: details.name,
+    expectedSqliteDdl: details.definition,
+    expectedSqliteSchemaVersion: details.sqliteSchemaVersion,
+  };
+}
+
 async function openCreateTableEditor(context) {
   if (document.querySelector('.create-table-dialog')) return;
   const target = { connectionId: context.connectionId, database: context.object?.database || context.database,
@@ -4365,7 +4506,8 @@ async function openCreateTableEditor(context) {
       onClose: () => {},
       onApply: async plan => {
         guard();
-        await call('execute_mutation', { request: { ...target, sql: plan.sql, expectedMysqlNoBackslashEscapes: plan.expectedMysqlNoBackslashEscapes, queryId: makeId('create-table'), readOnly: false } });
+        await call('execute_mutation', { request: { ...target, sql: plan.sql, expectedMysqlNoBackslashEscapes: plan.expectedMysqlNoBackslashEscapes,
+          ...(driver === 'sqlite' ? { sqliteBatch: true, expectedTransaction: false } : {}), queryId: makeId('create-table'), readOnly: false } });
         // Creation is complete. A catalog refresh failure must never invite a
         // retry of the CREATE statement (or lose the successful outcome).
         try {
@@ -4403,8 +4545,16 @@ async function editTableStructure(tab) {
   const schema = object.schema;
   const target = { connectionId, database, schema };
   const key = transactionKey(connectionId, database);
+  const sqlite = driverForConnection(connectionId) === "sqlite";
+  if (sqlite && tab.mode !== "write") {
+    if (!await confirmAction("当前结构标签为只读。关闭只读后可编辑表结构，应用前可以检查 SQL。",
+      { title: "编辑 SQLite 表结构", acceptLabel: "关闭只读并编辑" })) return;
+    if (activeTab() !== tab || !tab.structure || tab.structurePending) return;
+    if (tab.mode !== "write") toggleMode(tab);
+  }
   const guard = () => {
-    if (tab.mode !== "write") throw new Error("当前窗口为只读，请先点击顶部锁切换为可写");
+    if (tab.mode !== "write") throw new Error("当前窗口为只读，请右键标签关闭只读模式");
+    if (sqlite && state.connectionStatuses[connectionId] !== "connected") throw new Error("连接已断开，请重新连接后保存");
     if (state.transactionKeys.has(key)) throw new Error("请先提交或回滚当前数据库的事务，再编辑表结构");
     if (state.tabs.some(item => item.connectionId === connectionId && tabDatabase(item) === database &&
         (item.browse?.id === object.id || item.inspectedObject?.id === object.id) && resultGrid.getCellEditDraft(item.result.rows))) throw new Error("目标表还有未保存的单元格修改，请先保存或取消后再编辑结构");
@@ -4429,15 +4579,17 @@ async function editTableStructure(tab) {
       try {
         const changes = [plan.changed ? `${plan.changed} 项字段变更` : "", plan.indexesChanged ? `${plan.indexesChanged} 项索引变更` : "",
           plan.constraintsChanged ? `${plan.constraintsChanged} 项约束变更` : "", plan.tableCommentChanged ? "修改表注释" : ""].filter(Boolean).join("，");
-        if (!await confirmAction(`执行位置：${queryTargetDescription(target)} / ${object.name}\n\n${changes}。${plan.dropped ? `将删除 ${plan.dropped} 列及其数据。` : ""}${plan.keysDropped ? `将删除 ${plan.keysDropped} 项索引或约束。` : ""}${driverForConnection(connectionId) === "mysql" ? "MySQL DDL 会直接提交。" : "PostgreSQL 将在一个事务中应用，失败会回滚。"}`, {
+        if (!await confirmAction(`执行位置：${queryTargetDescription(target)} / ${object.name}\n\n${changes}。${plan.dropped ? `将删除 ${plan.dropped} 列及其数据。` : ""}${plan.keysDropped ? `将删除 ${plan.keysDropped} 项索引或约束。` : ""}${driverForConnection(connectionId) === "mysql" ? "MySQL DDL 会直接提交。" : sqlite ? "SQLite 将整批应用，失败时撤销本次结构变更。" : "PostgreSQL 将在一个事务中应用，失败会回滚。"}`, {
           title: "确认修改表结构", detail: plan.sql, acceptLabel: "应用结构修改",
         })) return false;
         guard();
         const fresh = normalize(await fetchDetails());
+        guard();
         if (structureFingerprint(fresh) !== fingerprint) throw new Error("表结构已被其他操作修改。草稿已保留，请复制 SQL 预览后取消并刷新结构，核对后重新编辑");
         tab.running = true;
         renderTabs();
-        await call("execute_mutation", { request: { ...target, sql: plan.sql, expectedMysqlNoBackslashEscapes: plan.expectedMysqlNoBackslashEscapes, queryId: makeId("structure"), readOnly: false } });
+        await call("execute_mutation", { request: { ...target, sql: plan.sql, expectedMysqlNoBackslashEscapes: plan.expectedMysqlNoBackslashEscapes,
+          ...(sqlite ? { sqliteBatch: true, expectedTransaction: false, ...sqliteTableGuard(fresh) } : {}), queryId: makeId("structure"), readOnly: false } });
         recordHistory(plan.sql, target);
         // A completed DDL must not leave stale row editors or completions usable.
         state.queryTargets.delete(key);
@@ -4781,6 +4933,15 @@ async function loadBrowseDetails(tab, prefetched = null) {
   finally { if (tab.structureLoad === pending) tab.structureLoad = null; }
   browse.columns = details.columns || [];
   browse.primaryKeys = browse.columns.filter((column) => column.primaryKey).map((column) => column.name);
+  browse.orderNotice = browse.primaryKeys.length ? "" : "无主键，翻页顺序可能变化";
+  if (tab.browse === browse && tab.tableView !== false && !tab.result?.executed) {
+    const sql = browseSql(browse);
+    if (tab.sql !== sql) {
+      tab.sql = sql;
+      tab.editorState = makeEditorState(tab);
+      if (activeTab() === tab) state.editor.setState(tab.editorState);
+    }
+  }
   browse.detailsLoaded = true;
   browse.engine = details.mysql?.engine || null;
   tab.structure = details;
@@ -5094,9 +5255,9 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   else state.editor.plugin(sqlIme)?.finish();
   const editorState = tab.console ? null : state.editor.state;
   const selection = editorState?.selection.main;
-  const rawSelection = selection ? editorState.sliceDoc(selection.from, selection.to) : "";
+  const rawSelection = selection && !tab.browse ? editorState.sliceDoc(selection.from, selection.to) : "";
   const selected = rawSelection.trim();
-  const rawSql = tab.sql;
+  const rawSql = tab.browse ? browseSql(pagingRequest ? { ...tab.browse, page: pagingRequest.page } : tab.browse) : tab.sql;
   const sqlText = tab.console
     ? (redisEditor?.executionText() || tab.sql || "").trim()
     : selected || rawSql.trim();
@@ -5158,14 +5319,17 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   const transactionAction = sqlTransactionAction(sqlText, profile.driver);
   if (transactionAction) return changeTransaction(transactionAction, { tab, database: executionTarget.database, sql: sqlText });
   const executionInfo = sqlExecutionInfo(sqlText, profile.driver);
-  const transactionScript = /^(BEGIN|START)$/.test(executionInfo.keywords[0]);
+  const sqliteBatch = profile.driver === "sqlite" && !tab.browse;
+  const transactionScript = profile.driver === "sqlite"
+    ? sqliteBatch && executionInfo.keywords[0] === "BEGIN"
+    : /^(BEGIN|START)$/.test(executionInfo.keywords[0]);
   if (transactionScript && (tab.mode !== "write" || state.transactionKeys.has(transactionKey(connectionId, executionTarget.database)))) {
     renderTabs();
     showToast(tab.mode !== "write" ? "请先在标签菜单关闭只读模式" : "请先提交或回滚当前事务，再执行事务脚本", "error");
     return;
   }
-  const scriptDocument = transactionScript ? editorState.doc : null;
-  const scriptOffset = transactionScript
+  const scriptDocument = (transactionScript || sqliteBatch) ? editorState.doc : null;
+  const scriptOffset = scriptDocument
     ? (selected ? selection.from + rawSelection.length - rawSelection.trimStart().length
       : rawSql.length - rawSql.trimStart().length)
     : 0;
@@ -5213,12 +5377,14 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   const started = performance.now();
   try {
     const editRelation = readStatement && !txOpen && !tab.browse ? queryEditRelation(sqlText, profile.driver) : null;
-    const payload = await call(writeMode && (!readStatement || txOpen) ? "execute_mutation" : "execute_query", {
+    const payload = await call(writeMode && (!readStatement || (txOpen && profile.driver !== "sqlite")) ? "execute_mutation" : "execute_query", {
       request: {
         ...executionTarget,
         sql: sqlText,
         queryId: tab.queryId,
         readOnly: !writeMode,
+        ...(profile.driver === "sqlite" ? { expectedTransaction: txOpen } : {}),
+        ...(sqliteBatch ? { sqliteBatch: true } : {}),
         ...(editRelation ? { queryEditRelation: editRelation } : {}),
         ...(transactionScript ? { transactionScript: true } : {}),
       },
@@ -5243,7 +5409,8 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
       truncatedReason,
       executed: true,
       ...executionTarget,
-      cellEditsInTransaction: writeMode && txOpen,
+      ...(profile.driver === "sqlite" ? { sqliteTypes: payload.sqliteTypes?.slice(0, rows.length) } : {}),
+      cellEditsInTransaction: (writeMode || profile.driver === "sqlite") && txOpen,
     };
     if (editRelation && payload.editSource && rows.length &&
         (profile.driver !== "mysql" || editRelation.length === 2 || payload.editSource.schema === executionTarget.database)) {
@@ -5257,7 +5424,8 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     }
     const statementCount = payload.statement_count || 1;
     const scriptOutcome = payload.transaction_script === "commit" ? "事务脚本已提交"
-      : payload.transaction_script === "rollback" ? "事务脚本已回滚" : "";
+      : payload.transaction_script === "rollback" ? "事务脚本已回滚"
+      : sqliteBatch && statementCount > 1 && txOpen ? "当前事务尚未提交" : "";
     if (isSqlQueryTab(tab)) {
       const statements = payload.statement_summaries?.length ? payload.statement_summaries : [{
         sql: sqlText,
@@ -5268,7 +5436,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
       }];
       tab.executionSummary = {
         statements,
-        count: payload.statement_summaries?.length || statementCount,
+        count: Math.max(statementCount, statements.length),
         outcome: scriptOutcome,
         elapsedMs: tab.result.elapsedMs,
       };
@@ -5281,8 +5449,13 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     tab.message = `${scriptOutcome || "执行成功"}${statementCount > 1 ? ` · ${statementCount} 条语句` : ""} · ${tab.result.rowCount} 行 · ${Number(tab.result.elapsedMs).toFixed(1)} ms${tab.result.truncated ? `\n结果已限制（${truncatedReason === "result_size" ? "8 MiB" : "1000 行"}）。` : ""}\n执行位置：${targetDescription}`;
     recordHistory(sqlText, executionTarget);
     let catalogRefreshFailed = false;
-    if (profile.driver === "mysql" && sqlExecutionInfo(sqlText, "mysql").keywords.some(keyword => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE)$/i.test(keyword))) {
-      for (const object of mysqlDdlTargets(sqlText, executionTarget.database)) {
+    const schemaDdl = executionInfo.keywords.some(keyword => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE)$/i.test(keyword));
+    if (flatCatalog(profile.driver) && (profile.driver === "sqlite" ? (payload.sqliteSchemaChanged ?? schemaDdl) : schemaDdl)) {
+      if (profile.driver === "sqlite") {
+        if (txOpen) state.sqliteSchemaTransactions.add(connectionId);
+        invalidateSqliteStructures(connectionId);
+      }
+      for (const object of profile.driver === "mysql" ? mysqlDdlTargets(sqlText, executionTarget.database) : []) {
         for (const item of state.tabs) {
           if (item.connectionId !== connectionId || !item.browse || tabDatabase(item)?.toLowerCase() !== object.database?.toLowerCase() || item.browse.name.toLowerCase() !== object.name.toLowerCase()) continue;
           item.result.schemaChanged = true; item.structure = null; item.structureError = "表结构已改变，请刷新读取最新结构";
@@ -5293,7 +5466,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
       state.treeSessions.get(connectionId)?.objectsBySchema.delete(schemaKey(executionTarget.database, executionTarget.database));
       try {
         if (state.activeConnectionId === connectionId) {
-          if (/\b(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b/i.test(sqlText)) await refreshDatabaseList({ connectionId }, { notify: false });
+          if (profile.driver !== "sqlite" && /\b(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b/i.test(sqlText)) await refreshDatabaseList({ connectionId }, { notify: false });
           else if (state.expandedDatabases.has(executionTarget.database)) catalogRefreshFailed = !await loadSchemaObjects(executionTarget.database, executionTarget.database, { force: true });
         }
       } catch { catalogRefreshFailed = true; }
@@ -5325,7 +5498,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     if (!preserveOutputMode || (tab.outputTab || 'result') === 'result') tab.outputTab = (tab.paging || drafts.length) && previousResult?.executed ? "result" : "message";
     let notification = cancelled ? cancellation : `查询失败：${errorText(error)}`;
     let range = null;
-    if (transactionScript) {
+    if (transactionScript || (sqliteBatch && error?.statement)) {
       const status = scriptRollbackLabels[error?.rollback] || "未收到回滚状态";
       range = scriptFailureRange(error?.statement, scriptDocument, scriptOffset, sqlText.length);
       const location = range ? `第 ${error.statement.number} 条 SQL（第 ${scriptDocument.lineAt(range.from).number} 行）` : "事务脚本";
@@ -5340,12 +5513,20 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
         sql: range ? scriptDocument.sliceString(range.from, range.to) : sqlText,
         number: range ? error.statement.number : executionInfo.count === 1 ? 1 : null,
         error, elapsedMs, target: targetDescription, unknown,
+        line: range ? scriptDocument.lineAt(range.from).number : null,
       });
+      if (sqliteBatch && range && !unknown && !/只读|事务控制|不允许|not authorized/i.test(errorText(error)) &&
+          state.editor.state.doc.eq(scriptDocument) && canRepair(scriptDocument.sliceString(range.from, range.to))) {
+        tab.executionSummary.failure.repair = {
+          document: scriptDocument, range, target: executionTarget, sql: sqlText, offset: scriptOffset,
+          selected: Boolean(selected), readOnly: !writeMode, transactionScript, path: profile.sqlitePath,
+        };
+      }
       if (!previousResult?.executed) tab.outputTab = "message";
     }
     if (isActive()) {
       renderOutput();
-      if (transactionScript) revealFailedStatement(tab);
+      if (range) revealFailedStatement(tab);
       if (!tab.executionSummary || unknown || tab.outputTab !== "message") {
         showToast(notification, cancelled ? "info" : "error");
       }
@@ -5361,14 +5542,14 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   }
 }
 
-function executionFailureSummary({ sql, number, error, elapsedMs, target, unknown }) {
+function executionFailureSummary({ sql, number, error, elapsedMs, target, unknown, line = null }) {
   const message = errorText(error);
   const rollback = scriptRollbackLabels[error?.rollback];
   return {
-    statements: [{ sql, elapsed_ms: elapsedMs }],
+    statements: [{ sql, elapsed_ms: error?.elapsedMs ?? elapsedMs }],
     elapsedMs,
     failure: {
-      number,
+      number, line, rollback,
       target,
       message,
       unknown,
@@ -5379,6 +5560,7 @@ function executionFailureSummary({ sql, number, error, elapsedMs, target, unknow
 
 const scriptRollbackLabels = {
   not_started: "事务未开始",
+  savepoint: "本批次已撤销，原事务仍可继续",
   succeeded: "回滚成功",
   failed: "回滚失败",
   incomplete: "回滚不完整，请核对数据库",
@@ -5404,6 +5586,33 @@ function revealFailedStatement(tab) {
     ...(failure.keepSelection ? {} : { selection: { anchor: range.from } }),
     effects: [markFailedStatement.of(range), EditorView.scrollIntoView(range.from, { y: "center" })],
   });
+}
+
+function invalidateSqliteStructures(connectionId) {
+  for (const item of state.tabs) {
+    if (item.connectionId !== connectionId || (!item.browse && !item.structureOnly)) continue;
+    item.result.schemaChanged = true;
+    item.structure = null;
+    item.structurePending = false;
+    item.structureNeedsReload = Boolean(item.structureOnly);
+    item.structureError = "数据库结构已改变，请刷新读取最新结构";
+    item.structureRequest = ++state.structureRequest;
+    if (item.browse) Object.assign(item.browse, { detailsLoaded: false, columns: [], primaryKeys: [] });
+  }
+}
+
+function restoreSqliteCatalog(connectionId) {
+  if (!state.sqliteSchemaTransactions.delete(connectionId)) return;
+  invalidateSqliteStructures(connectionId);
+  state.queryTargets.delete(transactionKey(connectionId, "main"));
+  const key = schemaKey("main", "main");
+  state.treeSessions.get(connectionId)?.objectsBySchema.delete(key);
+  if (state.activeConnectionId !== connectionId) return;
+  state.objectsBySchema.delete(key);
+  state.objectRequests.delete(key);
+  if (!state.disconnectingConnections.has(connectionId) && state.expandedDatabases.has("main")) {
+    void loadSchemaObjects("main", "main", { force: true });
+  }
 }
 
 async function changeTransaction(action, { tab = activeTab(), database = tabDatabase(tab) || queryTargetData(tab)?.context?.database, sql = null } = {}) {
@@ -5461,15 +5670,17 @@ async function changeTransaction(action, { tab = activeTab(), database = tabData
     else state.transactionKeys.delete(key);
     if (action === "rollback") {
       discardCellDrafts(drafts);
+      restoreSqliteCatalog(connectionId);
       for (const item of state.tabs) {
         if (item.connectionId === connectionId && tabDatabase(item) === database && item.result?.cellEditsInTransaction) {
           item.result = emptyResult();
           item.gridState = null;
-          item.message = "事务已回滚，未提交的单元格修改已撤销。请刷新数据。";
+          item.message = "事务已回滚，未提交的修改已撤销。请刷新数据。";
         }
       }
       renderOutput();
     } else if (action === "commit") {
+      state.sqliteSchemaTransactions.delete(connectionId);
       for (const item of state.tabs) {
         if (item.connectionId === connectionId && tabDatabase(item) === database && item.result) delete item.result.cellEditsInTransaction;
       }
@@ -5552,6 +5763,24 @@ function mutationFieldState(tab, column, type) {
   return { disabled: false, hint: type === "insert" && field.defaultValue ? "留空使用数据库默认值" : "" };
 }
 
+function sqliteGridTable(tab) {
+  const { browse, result } = tab;
+  return Boolean(browse?.kind === "table" && browse.schema === "main" && tabDatabase(tab) === "main" &&
+    result?.executed && result.connectionId === tab.connectionId && !result.schemaChanged &&
+    !result.transactionRolledBack && !result.transactionOutcomeUnknown &&
+    browse.columns?.length && browse.columns.length === result.columns.length &&
+    browse.columns.every((field, index) => field.name === cellColumnName(result.columns[index])));
+}
+
+function sqliteRowKey(tab, row) {
+  const index = tab.result.rows.indexOf(row);
+  if (index < 0) throw new Error("选中行已失效，请刷新数据");
+  return buildPrimaryKeyPredicate({
+    primaryKeys: tab.browse.columns.filter(field => field.primaryKey).map(field => field.name),
+    columns: tab.result.columns, row, driver: "sqlite", sqliteTypes: tab.result.sqliteTypes?.[index],
+  });
+}
+
 function openMutation(type) {
   const tab = activeTab();
   if (tab?.paging || tab?.running || tab?.refreshing) return;
@@ -5575,6 +5804,11 @@ function openMutation(type) {
     showToast("编辑时只能选择一行", "error");
     return;
   }
+  if (driverForTab(tab) === "sqlite") {
+    if (!sqliteGridTable(tab)) { showToast("请刷新表数据和字段后再编辑", "error"); return; }
+    try { if (type !== "insert") selectedRows.forEach(row => sqliteRowKey(tab, row)); }
+    catch (error) { showToast(errorText(error), "error"); return; }
+  }
   state.mutation = { type, tab, columns, primaryKeys, selectedRows, result: tab.result };
   const labels = { insert: "新增行", edit: "编辑行", delete: "删除行" };
   refs.mutationTitle.textContent = labels[type];
@@ -5593,7 +5827,7 @@ function openMutation(type) {
           return `<div class="mutation-field"><label for="mutation-${index}">${escapeHtml(column)}${isKey ? " · 主键" : ""}</label><div class="mutation-field-value"><input id="mutation-${index}" data-mutation-column="${escapeHtml(column)}" value="${escapeHtml(value ?? "")}"${field.disabled ? " disabled" : ""}/>${field.hint ? `<small>${escapeHtml(field.hint)}</small>` : ""}</div></div>`;
         })
         .join("");
-  if (type === "insert") {
+  if (type === "insert" || (type === "edit" && driverForTab(tab) === "sqlite")) {
     const metadata = new Map(browse.columns.map(field => [field.name, field]));
     for (const input of refs.mutationFields.querySelectorAll("[data-mutation-column]:not(:disabled)")) {
       const field = metadata.get(input.dataset.mutationColumn);
@@ -5613,11 +5847,18 @@ async function applyMutation(event) {
   const driver = driverForTab(tab);
   const quote = (identifier) => quoteIdentForDriver(identifier, driver);
   const table = `${quote(browse.schema)}.${quote(browse.name)}`;
+  const sqlite = driver === "sqlite";
+  const mutationTxOpen = state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab)));
   let sql, editedRow;
   try {
     if (tab.mode !== "write" || tab.result.schemaChanged || tab.result.transactionRolledBack || tab.result.transactionOutcomeUnknown || (mutation.result && mutation.result !== tab.result)) throw new Error("表数据或可写状态已改变，请关闭窗口并刷新后重试");
     if (driver === "mysql" && state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab))) && browse.engine && !/^innodb$/i.test(browse.engine)) throw new Error("当前表的存储引擎不能保证回滚，请结束事务后再修改数据");
-    if (type === "delete") {
+    if (sqlite && !sqliteGridTable(tab)) throw new Error("请刷新表数据和字段后再编辑");
+    if (sqlite && type === "delete") {
+      if (!selectedRows.length) throw new Error("请先选择要删除的行");
+      const predicates = selectedRows.map(row => `(${sqliteRowKey(tab, row)})`);
+      sql = `DELETE FROM ${table}\nWHERE ${predicates.join(" OR ")};`;
+    } else if (type === "delete") {
       const keyIndexes = primaryKeys.map((key) => columns.indexOf(key));
       const predicates = selectedRows.map((row) =>
         `(${primaryKeys.map((key, index) => sqlEquality(quote(key), sqlLiteral(row[keyIndexes[index]], driver, browse.columns.find(field => field.name === key)?.dataType), driver)).join(" AND ")})`,
@@ -5638,9 +5879,31 @@ async function applyMutation(event) {
         }
         entries.push({ column, literal: expression || sqlLiteral(value, driver, dataType) });
       }
+      const insert = sqlite ? "INSERT OR ABORT" : "INSERT";
       sql = entries.length
-        ? `INSERT INTO ${table} (${entries.map(({ column }) => quote(column)).join(", ")})\nVALUES (${entries.map(({ literal }) => literal).join(", ")});`
-        : driver === "mysql" ? `INSERT INTO ${table} () VALUES ();` : `INSERT INTO ${table} DEFAULT VALUES;`;
+        ? `${insert} INTO ${table} (${entries.map(({ column }) => quote(column)).join(", ")})\nVALUES (${entries.map(({ literal }) => literal).join(", ")});`
+        : driver === "mysql" ? `INSERT INTO ${table} () VALUES ();` : `${insert} INTO ${table} DEFAULT VALUES;`;
+    } else if (sqlite) {
+      const [row] = selectedRows;
+      const predicate = sqliteRowKey(tab, row);
+      const types = tab.result.sqliteTypes[tab.result.rows.indexOf(row)];
+      const assignments = [];
+      for (const input of refs.mutationFields.querySelectorAll("[data-mutation-column]")) {
+        const column = input.dataset.mutationColumn;
+        const index = columns.indexOf(column);
+        const field = browse.columns[index];
+        if (!field || field.generated) continue;
+        // A single-line input strips CR/LF on load. Leave it untouched unless
+        // the user has actually changed this field or used a value shortcut.
+        if (!input.dataset.mutationValue && input.value === input.defaultValue.replace(/[\r\n]/g, "")) continue;
+        const { expression, value } = readRowInput(input, field.dataType, driver);
+        if (!expression && value === undefined) continue;
+        if (value === null || typeof value === "string") validateCellDraft(value, { dataType: field.dataType, allowNull: field.nullable && !field.primaryKey });
+        const literal = expression || sqlTypedValueLiteral(value, field.dataType, driver, { storage: types[index] });
+        assignments.push(`${quote(column)} = ${literal}`);
+      }
+      if (!assignments.length) throw new Error("尚未修改任何字段");
+      sql = `UPDATE OR ABORT ${table}\nSET ${assignments.join(", ")}\nWHERE ${predicate};`;
     } else {
       const values = Object.fromEntries(
         [...refs.mutationFields.querySelectorAll("[data-mutation-column]")].map((input) => [input.dataset.mutationColumn, input.value]),
@@ -5665,11 +5928,19 @@ async function applyMutation(event) {
     refs.mutationFeedback.classList.add("error");
     return;
   }
-  if (!await confirmWrite(sql, tab)) return;
+  if (sqlite && type === "delete") {
+    if (!await confirmAction(`将从 ${table} 删除选中的 ${selectedRows.length} 行。${mutationTxOpen ? "删除会写入当前事务。" : "删除后将自动提交。"}`,
+      { title: "确认删除选中行？", detail: sql, acceptLabel: "删除" })) return;
+  } else if (!await confirmWrite(sql, tab)) return;
+  if (sqlite && (state.mutation !== mutation || activeTab() !== tab || tab.result !== mutation.result || tab.mode !== "write" ||
+      !sqliteGridTable(tab) || cellWritePending(tab) || mutationTxOpen !== state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab))))) {
+    refs.mutationFeedback.textContent = "表数据或事务状态已改变，请关闭窗口并刷新后重试";
+    return;
+  }
   refs.applyMutation.disabled = true;
   let mutationBackendError = false;
   const mutationResult = tab.result;
-  const mutationTxOpen = state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab)));
+  if (sqlite) tab.cellSaving = true;
   try {
     const payload = await call("execute_mutation", {
       request: {
@@ -5679,10 +5950,11 @@ async function applyMutation(event) {
         sql,
         queryId: makeId("mutation"),
         readOnly: false,
+        ...(sqlite ? { expectedTransaction: mutationTxOpen, expectedAffectedRows: type === "delete" ? selectedRows.length : 1 } : {}),
       },
     }).catch(error => { mutationBackendError = true; throw error; });
     const txOpen = state.transactionKeys.has(transactionKey(tab.connectionId || state.activeConnectionId, tabDatabase(tab)));
-    if (type === "edit") {
+    if (type === "edit" && !sqlite) {
       if (payload.row_count !== 1) throw new Error("数据库未报告唯一匹配行，请刷新核对后再编辑");
       const index = tab.result.rows.indexOf(editedRow.source);
       if (index >= 0) {
@@ -5701,8 +5973,12 @@ async function applyMutation(event) {
     state.mutation = null;
     tab.message = `写入成功 · ${payload.row_count ?? 0} 行受影响`;
     tab.outputTab = "message";
-    showToast(`写入成功 · ${payload.row_count ?? 0} 行受影响`);
-    if (!txOpen) {
+    showToast(`写入成功 · ${payload.row_count ?? 0} 行受影响${txOpen ? "，尚未提交" : ""}`);
+    if (sqlite) {
+      tab.cellSaving = false;
+      if (txOpen) mutationResult.cellEditsInTransaction = true;
+      if (activeTab() === tab && tab.result === mutationResult) await runQuery();
+    } else if (!txOpen) {
       const originalMode = tab.mode;
       tab.mode = "read";
       state.applyingBrowse = true;
@@ -5717,6 +5993,7 @@ async function applyMutation(event) {
     refs.mutationFeedback.textContent = `执行失败：${errorText(error)}`;
     refs.mutationFeedback.classList.add("error");
   } finally {
+    if (sqlite) tab.cellSaving = false;
     refs.applyMutation.disabled = false;
     renderTabs();
     renderOutput();
@@ -5724,7 +6001,7 @@ async function applyMutation(event) {
 }
 
 function resultData() {
-  return resultGrid.getSelectedData();
+  return resultGrid.getSelectedData(state.gridResult?.sqliteTypes);
 }
 function selectedRowCopyActions({ columns, rows }) {
   const tab = activeTab();
@@ -5744,7 +6021,12 @@ function selectedRowCopyActions({ columns, rows }) {
     },
   });
   const actions = [makeAction("tsv", "复制所选行为 TSV", () => formatClipboardRows(columns, rows))];
-  if (!["postgres", "mysql"].includes(driver) || !["table", "partitioned_table"].includes(table?.kind)) return actions;
+  if (!["postgres", "mysql", "sqlite"].includes(driver) || !["table", "partitioned_table"].includes(table?.kind)) return actions;
+  if (driver === "sqlite") {
+    if (!sqliteGridTable(tab) || !result.sqliteTypes) return actions;
+    const types = new Map(result.rows.map((row, index) => [row, result.sqliteTypes[index]]));
+    data.sqliteTypes = rows.map(row => types.get(row));
+  }
   const primaryKeys = table.primaryKeys || [];
   const fields = data.columns.map(name => table.columns?.find(field => field.name === name));
   const reason = result.schemaChanged || result.transactionRolledBack || result.transactionOutcomeUnknown
@@ -5771,15 +6053,50 @@ async function copyResults() {
     showToast("复制失败，请检查剪贴板权限", "error");
   }
 }
-async function exportResults(format = "csv") {
+function chooseWholeTableExport() {
   const tab = activeTab();
-  const data = resultData();
-  if (!tab || !data?.columns.length || tab.exporting) return;
-  const target = { ...tab.browse, columns: tab.browse?.columns || [] };
-  const preview = driverForTab(tab) === 'redis' && tab.result?.truncated;
+  if (!tab || driverForTab(tab) !== "sqlite" || !sqliteGridTable(tab) || tab.exporting) return;
+  if (resultGrid.getCellEditDraft(tab.result.rows)) return showToast("请先保存或取消当前表的单元格修改", "error");
+  const result = tab.result, destination = cellDestination(tab);
+  const key = transactionKey(tab.connectionId, tabDatabase(tab));
+  const txOpen = state.transactionKeys.has(key);
+  refs.wholeTableTarget.textContent = `${queryTargetDescription(tab)} / ${tab.browse.name}`;
+  refs.wholeTableTransaction.hidden = !txOpen;
+  refs.wholeTableModal.returnValue = "";
+  refs.wholeTableModal.addEventListener("close", () => {
+    if (refs.wholeTableModal.returnValue !== "export") return;
+    if (activeTab() !== tab || result !== tab.result || destination !== cellDestination(tab) || !sqliteGridTable(tab) ||
+        cellWritePending(tab) || state.transactionKeys.has(key) !== txOpen) return showToast("目标表或事务状态已改变，请重新导出", "error");
+    void exportResults(refs.wholeTableFormat.value, { wholeTable: true });
+  }, { once: true });
+  refs.wholeTableModal.showModal();
+}
+
+async function exportResults(format = "csv", { wholeTable = false } = {}) {
+  const tab = activeTab();
+  if (!tab || tab.exporting) return;
+  const target = { ...tab.browse, columns: tab.browse?.columns || [], definition: tab.structure?.definition };
+  const driver = driverForTab(tab);
+  const preview = driver === 'redis' && tab.result?.truncated;
   tab.exporting = true;
   try {
-    const output = await createExport(data, format, { table: tab.browse ? target : null, driver: driverForTab(tab), title: `${tab.title || 'query'}${preview ? '-preview' : ''}` });
+    let data;
+    if (wholeTable) {
+      if (driver !== "sqlite" || !sqliteGridTable(tab)) throw new Error("请选择 SQLite 数据表");
+      // One SELECT gives a consistent snapshot even with concurrent writers.
+      const snapshot = await call("execute_query", { request: {
+        connectionId: tab.connectionId, database: "main", schema: "main", queryId: makeId("export"),
+        sql: `SELECT * FROM "main".${quoteIdent(target.name)};`, readOnly: true, sqliteExport: true,
+        expectedTransaction: state.transactionKeys.has(transactionKey(tab.connectionId, "main")),
+        ...sqliteTableGuard(tab.structure),
+      } });
+      if (snapshot.truncated) throw new Error("整表超过 10,000 行或 8 MiB，未保存文件。请分批查询并导出结果");
+      data = { columns: snapshot.columns, rows: snapshot.rows, sqliteTypes: snapshot.sqliteTypes };
+    } else {
+      data = resultData();
+    }
+    if (!data?.columns.length) return;
+    const output = await createExport(data, format, { table: tab.browse ? target : null, driver, title: `${tab.title || 'query'}${wholeTable ? '-all' : preview ? '-preview' : ''}` });
     const nativeResult = invoke ? await call(output.bytes ? "save_binary_file" : "save_text_file", output.bytes
       ? { fileName: output.name, contents: Array.from(output.bytes) }
       : { fileName: output.name, contents: output.contents }) : null;
@@ -5793,13 +6110,16 @@ async function exportResults(format = "csv") {
     }
     showToast(`已导出${preview ? '当前预览 ' : ' '}${data.rows.length} 行 · ${format.toUpperCase()}${preview ? '（非完整值）' : ''}`);
   } catch (error) { showToast(`导出失败：${errorText(error)}`, "error"); }
-  finally { tab.exporting = false; }
+  finally {
+    tab.exporting = false;
+    if (activeTab() === tab && driver === "sqlite") renderOutput();
+  }
 }
 
 let importTarget = null;
 function chooseTableImport(format) {
   const tab = activeTab();
-  if (!tab?.connectionId || !["postgres", "mysql"].includes(driverForTab(tab)) || tab.running || tab.paging || cellWritePending(tab)) return;
+  if (!tab?.connectionId || !["postgres", "mysql", "sqlite"].includes(driverForTab(tab)) || tab.running || tab.paging || cellWritePending(tab)) return;
   if (format !== "sql" && (tab.mode !== "write" || !tab.browse || !["table", "partitioned_table"].includes(tab.browse.kind))) return;
   if (format !== "sql" && tab.result.transactionOutcomeUnknown) return showToast("写入结果未知，请先刷新并核对数据库", "error");
   if (resultGrid.getCellEditDraft(tab.result.rows)) return showToast("请先保存或取消当前表的单元格修改", "error");
@@ -5817,6 +6137,7 @@ async function readTableImport() {
     if (!state.tabs.includes(tab) || cellDestination(tab) !== destination) throw new Error("原表或连接已改变，请重新选择导入文件");
     if (tab.mode !== "write" || tab.running || tab.paging || tab.refreshing || cellWritePending(tab)) throw new Error("当前表不可写或有操作正在执行");
     if (tab.result.transactionOutcomeUnknown) throw new Error("写入结果未知，请关闭导入窗口并刷新核对数据库后重试");
+    if (driver === "sqlite" && !sqliteGridTable(tab)) throw new Error("SQLite 表结构已改变，请刷新后重新导入");
     if (tab.result.transactionRolledBack) throw new Error("当前事务已回滚，请关闭导入窗口并刷新数据后重试");
     if (driver === "mysql" && state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab))) && tab.browse?.engine && !/^innodb$/i.test(tab.browse.engine)) throw new Error("当前表的存储引擎不能保证回滚，请结束事务后再导入");
     if (resultGrid.getCellEditDraft(tab.result.rows)) throw new Error("请先保存或取消单元格修改");
@@ -5832,31 +6153,47 @@ async function readTableImport() {
     }
     guard();
     if (!tab.browse.detailsLoaded) throw new Error("请先加载表结构后再导入");
-    guard();
-    const capturedDestination = cellDestination(tab);
+    const sqliteGuard = driver === "sqlite" ? sqliteTableGuard(tab.structure) : null;
     const connectionId = tab.connectionId, database = tabDatabase(tab), schema = tabSchema(tab);
-    openDataImport({ file, format, table: { ...tab.browse, columns: tab.browse.columns.map(column => ({ ...column })) }, driver,
+    const txKey = transactionKey(connectionId, database);
+    const preview = sqliteGuard && !state.transactionKeys.has(txKey) ? async ({ sql, rowCount, rows, queryId }) => {
+      guard();
+      if (state.transactionKeys.has(txKey)) throw new Error("请在手动事务结束后重新试导入");
+      try {
+        return await call("preview_sqlite_import", { rows, request: {
+          connectionId, database, schema, sql, queryId: queryId || makeId("import-preview"),
+          ...sqliteGuard, sqliteBatch: true, expectedTransaction: false, expectedSqliteChanges: rowCount,
+        } });
+      } catch (error) { throw new Error(errorText(error)); }
+    } : null;
+    openDataImport({ file, format, table: { ...tab.browse, definition: tab.structure?.definition, columns: tab.browse.columns.map(column => ({ ...column })) }, driver,
       targetLabel: `${queryTargetDescription(tab)} / ${tab.browse.name}`,
+      ai: sqliteGuard ? ai : null, onPreview: preview,
+      cancelPreview: queryId => call("cancel_query", { queryId }).catch(() => {}),
+      saveIssues: contents => call("save_text_file", { fileName: "import-issues.json", contents }),
       onApply: async ({ sql, rowCount }) => {
-        if (cellDestination(tab) !== capturedDestination) throw new Error("目标表结构已改变，请关闭后重新导入");
         guard();
-        const txKey = transactionKey(connectionId, database), txOpen = state.transactionKeys.has(txKey);
+        const txOpen = state.transactionKeys.has(txKey);
         const capturedResult = tab.result;
         tab.importing = true; tab.cellBatchSaving = {};
         renderTabs();
         try {
-          const result = await call("execute_mutation", { request: { connectionId, database, schema, sql, queryId: makeId("data-import"), readOnly: false } });
-          recordHistory(sql, { connectionId, database, schema });
+          const result = await call("execute_mutation", { request: { connectionId, database, schema, sql, queryId: makeId("data-import"), readOnly: false,
+            ...(sqliteGuard ? { ...sqliteGuard, sqliteBatch: true, expectedTransaction: txOpen, expectedSqliteChanges: rowCount } : {}),
+          } });
+          // Avoid persisting the whole source file in local SQL history.
+          if (!sqliteGuard) recordHistory(sql, { connectionId, database, schema });
           if (txOpen) tab.result.cellEditsInTransaction = true;
-          return { rowCount: result.row_count ?? rowCount, txOpen };
+          return { rowCount: sqliteGuard ? rowCount : result.row_count ?? rowCount, txOpen };
         } catch (error) {
           if (txOpen && transactionDidEnd(error)) invalidateTransactionResults(connectionId, database, transactionOutcomeUnknown(error));
           else if (transactionOutcomeUnknown(error)) invalidateWriteResult(tab, capturedResult);
+          if (sqliteGuard) throw new Error([errorText(error), scriptRollbackLabels[error?.rollback]].filter(Boolean).join(" · "));
           throw error;
         } finally { tab.importing = false; tab.cellBatchSaving = null; renderTabs(); }
       },
       onComplete: async outcome => {
-        if (outcome.txOpen) {
+        if (outcome.txOpen && driver !== "sqlite") {
           showToast(`已导入 ${outcome.rowCount} 行，尚未提交事务；提交或回滚后刷新查看`);
           return;
         }
@@ -5895,7 +6232,7 @@ function cellDestination(tab) {
   const table = tab.browse || tab.result?.editTable;
   return JSON.stringify({
     connection: tab.connectionId, driver: driverForTab(tab), database: tabDatabase(tab), schema: tabSchema(tab),
-    endpoint: profile && [profile.host, profile.port, profile.user, profile.driver, profile.database],
+    endpoint: profile && [profile.host, profile.port, profile.user, profile.driver, profile.database, profile.sqlitePath],
     table: table && [table.schema, table.name, table.kind, table.primaryKeys, table.id],
     key: tab.redisKey, keyType: tab.redisType, redisDb: tab.redisKey != null ? redisTabDatabase(tab) : null,
   });
@@ -5920,6 +6257,7 @@ function invalidateWriteResult(tab, result) {
   if (tab.result === result) tab.message = "写入结果未知，修改草稿已保留，请刷新并核对数据库后再操作。";
 }
 function invalidateTransactionResults(connectionId, database, outcomeUnknown = false) {
+  if (state.sqliteSchemaTransactions?.has(connectionId)) restoreSqliteCatalog(connectionId);
   state.transactionKeys.delete(transactionKey(connectionId, database));
   for (const item of state.tabs) {
     if (item.connectionId === connectionId && tabDatabase(item) === database && item.result) {
@@ -5939,6 +6277,7 @@ function captureCellEdit(tab, cell, capability) {
   return {
     tab, result, ...cell, capability, rowRef: result.rows[cell.rowIndex], row: [...result.rows[cell.rowIndex]],
     columns: result.columns.map(cellColumnName), destination: cellDestination(tab),
+    sqliteTypes: result.sqliteTypes?.[cell.rowIndex],
     connectionId: tab.connectionId, database: tabDatabase(tab), schema: tabSchema(tab), driver: driverForTab(tab),
     browse: table ? { ...table, primaryKeys: [...(table.primaryKeys || [])] } : null,
     key: tab.redisKey, keyType: tab.redisType, redisDb: tab.redisKey != null ? redisTabDatabase(tab) : null,
@@ -5949,7 +6288,7 @@ function shouldInspectJsonCell(cell) {
   const tab = activeTab();
   const session = resultGrid.cellEditSession(cell.rowIndex, cell.columnIndex);
   const value = session ? (session.isNull ? null : session.draftValue) : cell.value;
-  const displayed = value?.$dbStudio === 'mysql-binary' ? cellText(value) : value;
+  const displayed = ['mysql-binary', 'sqlite-binary'].includes(value?.$dbStudio) ? cellText(value) : value;
   const metadata = tab?.browse?.columns?.find(item => item.name === cell.column);
   const column = tab?.result?.columns?.[cell.columnIndex];
   const dataType = metadata?.dataType || (typeof column === 'object' ? column?.dataType : '') || '';
@@ -6004,7 +6343,7 @@ async function commitCellValue(context, newValue, isNull = false, { confirm = tr
     if (!accepted) return false;
     assertCellEditCurrent(context, true);
     if (state.transactionKeys.has(txKey) !== txOpen) throw new Error("事务状态已改变，请重新确认后保存");
-    let changedRows = 1;
+    let changedRows = 1, sqliteRow, sqliteTypes;
     try {
       if (isRedis) {
         await call("save_redis_cell", { request: {
@@ -6015,8 +6354,18 @@ async function commitCellValue(context, newValue, isNull = false, { confirm = tr
         const payload = await call("execute_mutation", { request: {
           connectionId: context.connectionId, database: context.database, schema: context.schema,
           sql, queryId: makeId("cell-mutation"), readOnly: false,
+          ...(context.driver === "sqlite" ? { expectedTransaction: txOpen, expectedAffectedRows: 1, expectedColumns: context.columns } : {}),
         } });
         changedRows = payload.row_count ?? 0;
+        if (context.driver === "sqlite") {
+          sqliteRow = payload.rows?.[0];
+          sqliteTypes = payload.sqliteTypes?.[0];
+          if (changedRows !== 1 || sqliteRow?.length !== context.columns.length || sqliteTypes?.length !== context.columns.length ||
+              payload.columns?.map(cellColumnName).join("\0") !== context.columns.join("\0")) {
+            context.result.schemaChanged = true;
+            throw new Error("数据库返回的字段已改变，请先刷新核对写入结果");
+          }
+        }
       }
     } catch (error) {
       // Only the backend can confirm rollback. A lost transaction still
@@ -6027,12 +6376,13 @@ async function commitCellValue(context, newValue, isNull = false, { confirm = tr
     }
     if (!changedRows) throw new Error("数据库没有报告行变更，请刷新核对记录后再编辑");
     if (tab.result === context.result && tab.result.rows[context.rowIndex] === context.rowRef) {
-      const row = [...context.row];
+      const row = sqliteRow || [...context.row];
       const localValue = value !== null && context.driver === "postgres" &&
         (typeof context.value === "boolean" || /^(?:pg_catalog\.)?bool(?:ean)?$/i.test(capability.dataType))
         ? (/^\s*(?:true|t|yes|y|on|1)\s*$/i.test(value) ? true : /^\s*(?:false|f|no|n|off|0)\s*$/i.test(value) ? false : value)
         : value;
-      row[context.columnIndex] = localValue;
+      if (sqliteRow) tab.result.sqliteTypes[context.rowIndex] = sqliteTypes;
+      else row[context.columnIndex] = localValue;
       tab.result.rows[context.rowIndex] = row;
       // Saved text/JSON can change the retained size substantially. Re-estimate
       // on the next budget check, avoiding a full scan for every batch cell.
@@ -6041,8 +6391,14 @@ async function commitCellValue(context, newValue, isNull = false, { confirm = tr
         const sibling = draft.context;
         if (!sibling || sibling === context || sibling.tab !== tab || sibling.result !== context.result ||
             sibling.destination !== context.destination || sibling.rowIndex !== context.rowIndex ||
-            sibling.rowRef !== context.rowRef || sibling.columnIndex === context.columnIndex ||
-            sibling.value !== row[sibling.columnIndex]) return;
+            sibling.rowRef !== context.rowRef || sibling.columnIndex === context.columnIndex) return;
+        const next = row[sibling.columnIndex];
+        if (sibling.value !== next && !(sqliteRow && next?.$dbStudio === "sqlite-binary" && sibling.value?.hex === next.hex)) return;
+        if (sqliteRow) {
+          if (sibling.sqliteTypes[sibling.columnIndex] !== sqliteTypes[sibling.columnIndex]) return;
+          sibling.sqliteTypes = sqliteTypes;
+          sibling.value = next;
+        }
         sibling.rowRef = row;
         sibling.row = [...row];
       });
@@ -6119,7 +6475,7 @@ function openCellInspector({ column, columnIndex, value, rowIndex, context = nul
   const capability = getCellEditState({ column, columnIndex, value, rowIndex }, tab);
   context ??= capability.context;
   const hasDraft = typeof draftValue === "string";
-  const displayedValue = hasDraft ? draftValue : value?.$dbStudio === "mysql-binary" ? cellText(value) : value;
+  const displayedValue = hasDraft ? draftValue : ["mysql-binary", "sqlite-binary"].includes(value?.$dbStudio) ? cellText(value) : value;
   const columnMetadata = tab?.browse?.columns?.find((item) => item.name === column);
   const dataType = columnMetadata?.dataType || "";
   const jsonInfo = jsonCellInfo(displayedValue, dataType, { allowJavaLong: driverForTab(tab) === 'redis' });
@@ -6409,7 +6765,7 @@ function selectedConnectionDriver() {
   return refs.connectionDriver?.value || "postgres";
 }
 function defaultConnectionDatabase(driver) {
-  return driver === "redis" ? "0" : driver === "mysql" ? "" : "postgres";
+  return driver === "redis" ? "0" : isMysqlProtocol(driver) ? "" : driver === "sqlite" ? "main" : "postgres";
 }
 function ensureMySqlDriverOption() {
   if (!refs.connectionDriverMenu || refs.connectionDriverMenu.querySelector('[data-driver="mysql"]')) return;
@@ -6439,7 +6795,7 @@ function setConnectionDriver(value) {
     refs.connectionDatabase.value = defaultConnectionDatabase(value);
     if (["", "localhost", "127.0.0.1"].includes(refs.connectionHost.value)) refs.connectionHost.value = value === "redis" ? "127.0.0.1" : "localhost";
     if (!refs.connectionUser.value || refs.connectionUser.dataset.defaultUser === "true") {
-      refs.connectionUser.value = value === "mysql" ? "root" : value === "redis" ? "default" : "postgres";
+      refs.connectionUser.value = isMysqlProtocol(value) ? "root" : value === "redis" ? "default" : "postgres";
       refs.connectionUser.dataset.defaultUser = "true";
     }
   }
@@ -6463,12 +6819,23 @@ function updateConnectionFormForDriver() {
   refs.connectionForm.querySelectorAll("input").forEach(input => input.setCustomValidity(""));
   const driver = selectedConnectionDriver();
   const isRedis = driver === "redis";
-  const isMysql = driver === "mysql";
+  const isMysql = isMysqlProtocol(driver);
+  const local = driver === "sqlite";
+  refs.connectionModal.classList.toggle("sqlite-driver", local);
+  refs.sqliteFileField.hidden = !local;
+  refs.sqliteFile.required = local;
+  refs.sqliteFile.disabled = !local;
+  for (const input of [refs.connectionHost, refs.connectionPort, refs.connectionDatabase, refs.connectionUser, refs.connectionPassword]) {
+    input.disabled = local;
+  }
+  refs.connectionHost.closest(".host-grid").hidden = local;
+  refs.connectionDatabase.closest(".form-grid").hidden = local;
+  refs.connectionPassword.closest("label").hidden = local;
   const isTlsDriver = isRedis || isMysql;
   renderConnectionDriver();
   if (refs.connectionModal) refs.connectionModal.classList.toggle("redis-driver", isRedis);
   const eyebrow = refs.connectionModal?.querySelector(".eyebrow");
-  if (eyebrow) eyebrow.textContent = isRedis ? "REDIS" : isMysql ? "MYSQL" : "POSTGRESQL";
+  if (eyebrow) eyebrow.textContent = driverName({ driver }).toUpperCase();
   if (refs.connectionDatabaseLabel) refs.connectionDatabaseLabel.textContent = isRedis ? "默认逻辑库" : "数据库";
   if (refs.connectionUserLabel) refs.connectionUserLabel.textContent = isRedis ? "ACL 用户（可选）" : "用户名";
   if (refs.connectionDatabase) {
@@ -6494,7 +6861,9 @@ function updateConnectionFormForDriver() {
   if (refs.connectionPort && (!refs.connectionPort.value || ["5432", "6379", "3306"].includes(refs.connectionPort.value)))
     refs.connectionPort.value = defaultPort;
   const note = refs.connectionModal?.querySelector(".form-note");
-  if (note) note.textContent = isRedis
+  if (note) note.textContent = local
+    ? "打开已有文件。右键标签可关闭只读模式。可批量执行 SQL，失败时撤销本批次。需要分次写入时可先开始事务。"
+    : isRedis
     ? "新建命令台使用此逻辑库。留空使用 DB 0。"
     : isMysql
       ? "密码存入系统钥匙串。连接后从对象树中选择数据库。"
@@ -6502,6 +6871,7 @@ function updateConnectionFormForDriver() {
 }
 function profileFromForm() {
   const driver = selectedConnectionDriver();
+  if (driver === "sqlite") return sqliteProfile(refs.connectionModal.dataset.editId || "", refs.connectionName.value.trim(), refs.sqliteFile.value);
   const redisDbText = refs.connectionDatabase.value.trim();
   const redisDb = redisDbText === "" ? 0 : Number(redisDbText);
   return {
@@ -6509,11 +6879,11 @@ function profileFromForm() {
     name: refs.connectionName.value.trim(),
     host: refs.connectionHost.value.trim(),
     driver,
-    port: Number(refs.connectionPort.value || (driver === "redis" ? 6379 : driver === "mysql" ? 3306 : 5432)),
+    port: Number(refs.connectionPort.value || (driver === "redis" ? 6379 : isMysqlProtocol(driver) ? 3306 : 5432)),
     database: refs.connectionDatabase.value.trim(),
     user: refs.connectionUser.value.trim(),
     sslMode: "disable",
-    tls: (driver === "redis" || driver === "mysql") && Boolean(refs.connectionTls?.checked),
+    tls: (driver === "redis" || isMysqlProtocol(driver)) && Boolean(refs.connectionTls?.checked),
     redisDb: driver === "redis" ? redisDb : null,
     redisCaCertPath: driver === "redis" ? (refs.connectionCaPath?.value.trim() || null) : null,
   };
@@ -6522,7 +6892,10 @@ function fillConnection(profile = null) {
   refs.connectionForm.querySelectorAll("input").forEach(input => input.setCustomValidity(""));
   refs.connectionModal.dataset.editId = profile?.id || "";
   refs.connectionTitle.textContent = profile ? "编辑连接" : "新建连接";
-  refs.connectionDriver.value = profile?.driver || "postgres";
+  refs.connectionDriver.value = profile?.provider || profile?.driver || "postgres";
+  refs.sqliteFile.value = profile?.sqlitePath || "";
+  refs.connectionDriverTrigger.disabled = profile?.driver === "sqlite";
+  refs.connectionDriverMenu.querySelector('[data-driver="sqlite"]').disabled = Boolean(profile && profile.driver !== "sqlite");
   renderConnectionDriver();
   refs.connectionName.value = profile?.name || "";
   refs.connectionHost.value = profile?.host ?? "localhost";
@@ -6580,12 +6953,34 @@ async function saveConnection(event) {
     showFeedback("Redis DB 必须是非负整数", true);
     return;
   }
+  const oldProfile = profile.driver === "sqlite" && state.profiles.find(item => item.id === profile.id);
+  const fileChanged = oldProfile && oldProfile.sqlitePath !== profile.sqlitePath;
+  if (oldProfile) {
+    const tabs = state.tabs.filter(tab => tab.connectionId === profile.id);
+    if (state.transactionKeys.has(transactionKey(profile.id, "main"))) return showFeedback("请先提交或回滚该连接的事务，再修改连接", true);
+    if (tabs.some(tab => tab.running || tab.resolvingTarget || tab.confirming || tab.refreshing || tab.structureLoad || cellWritePending(tab))) {
+      return showFeedback("该连接有操作正在执行，请完成后再修改连接", true);
+    }
+    if (fileChanged && cellDraftsForTabs(tabs).length) return showFeedback("切换文件前请先保存或取消该连接的单元格修改", true);
+  }
   setConnectionBusy(true);
   showFeedback("正在保存连接配置…");
   try {
-    const saved = await call("save_connection", {
-      request: { profile, password: refs.connectionPassword.value },
-    });
+    const saved = workspaceProfile(await call("save_connection", {
+      request: { profile, password: profile.driver === "sqlite" ? "" : refs.connectionPassword.value },
+    }));
+    if (fileChanged) {
+      invalidateSqliteStructures(saved.id);
+      for (const tab of state.tabs) {
+        if (tab.connectionId !== saved.id) continue;
+        // Keep SQL drafts, but never apply a result from one file to another.
+        tab.mode = "read";
+        tab.result = emptyResult();
+        tab.gridState = null;
+        tab.executionSummary = null;
+        tab.message = "SQLite 文件已切换。请核对执行位置并刷新数据。";
+      }
+    }
     state.connectionStatuses[saved.id] = "idle";
     state.treeSessions.delete(saved.id);
     state.queryTargets.clear();
@@ -6623,7 +7018,7 @@ async function testConnection() {
   showFeedback("正在测试连接…");
   try {
     await call("test_connection", {
-      request: { profile: profileFromForm(), password: refs.connectionPassword.value },
+      request: { profile: profileFromForm(), password: selectedConnectionDriver() === "sqlite" ? "" : refs.connectionPassword.value },
     });
     showFeedback("连接成功，可以保存并开始使用");
   } catch (error) {
@@ -6634,7 +7029,10 @@ async function testConnection() {
 }
 async function deleteConnection() {
   const id = refs.connectionModal.dataset.editId;
-  if (!id || !await confirmAction("删除该连接并移除系统钥匙串密码？")) return;
+  if (selectedConnectionDriver() === "sqlite" && state.transactionKeys.has(transactionKey(id, "main"))) {
+    return showFeedback("请先提交或回滚该连接的事务，再删除连接", true);
+  }
+  if (!id || !await confirmAction(selectedConnectionDriver() === "sqlite" ? "删除此连接？数据库文件将保留。" : "删除该连接并移除系统钥匙串密码？")) return;
   try {
     await call("delete_connection", { connectionId: id });
     state.treeSessions.delete(id);
@@ -6835,6 +7233,14 @@ function bindEvents() {
   });
   refs.closeConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
   refs.cancelConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
+  refs.chooseSqliteFile.addEventListener("click", async () => {
+    try {
+      const file = await call("choose_sqlite_file");
+      if (!file || !refs.connectionModal.open || selectedConnectionDriver() !== "sqlite") return;
+      refs.sqliteFile.value = file;
+      if (!refs.connectionName.value.trim()) refs.connectionName.value = file.split(/[\\/]/).pop().replace(/\.(db|sqlite3?)$/i, "");
+    } catch (error) { showFeedback(errorText(error), true); }
+  });
   refs.connectionForm.addEventListener("submit", saveConnection);
   refs.connectionForm.addEventListener("input", (event) => { event.target.setCustomValidity?.(""); });
   refs.connectionUser.addEventListener("input", () => { refs.connectionUser.dataset.defaultUser = "false"; });
@@ -6842,7 +7248,7 @@ function bindEvents() {
   refs.connectionDriverTrigger?.addEventListener("click", () => toggleConnectionDriverMenu());
   refs.connectionDriverMenu?.addEventListener("click", (event) => {
     const option = event.target.closest("[data-driver]");
-    if (!option) return;
+    if (!option || option.disabled) return;
     setConnectionDriver(option.dataset.driver);
     closeConnectionDriverMenu();
     refs.connectionDriverTrigger?.focus({ preventScroll: true });
@@ -6854,7 +7260,7 @@ function bindEvents() {
     } else if (event.key === "Escape") closeConnectionDriverMenu();
   });
   refs.connectionDriverMenu?.addEventListener("keydown", (event) => {
-    const options = [...refs.connectionDriverMenu.querySelectorAll("[data-driver]")];
+    const options = [...refs.connectionDriverMenu.querySelectorAll("[data-driver]:not(:disabled)")];
     const current = options.indexOf(document.activeElement);
     if (event.key === "Escape") {
       event.preventDefault();
@@ -7361,7 +7767,7 @@ function bindEvents() {
     }
     renderTree();
     const query = refs.objectSearch.value.trim();
-    if (driver === "mysql" || !query || state.connectionStatuses[connectionId] !== "connected") return;
+    if (flatCatalog(driver) || !query || state.connectionStatuses[connectionId] !== "connected") return;
     const expanded = [...state.expandedDatabases].filter(database => databaseTreeExpanded(database, driver));
     await Promise.all(expanded.map(database => loadExpandedDatabase(database, driver)));
     if (state.activeConnectionId !== connectionId || refs.objectSearch.value.trim() !== query) return;
@@ -7385,6 +7791,8 @@ function bindEvents() {
   });
   refs.welcomeConnect.addEventListener("click", () => refs.newConnection.click());
   refs.welcomeQuery.addEventListener("click", () => addTab());
+  refs.aiSettings.prepend(aiIcon("Sparkles"));
+  refs.aiSettings.addEventListener("click", configureAi);
   refs.openCommands.addEventListener("click", () => commandPalette.open());
   refs.showShortcuts.addEventListener("click", () => refs.shortcutsModal.showModal());
   refs.closeShortcuts.addEventListener("click", () => dismissDialog(refs.shortcutsModal));
@@ -7533,12 +7941,23 @@ function bindEvents() {
       return;
     }
     if (!tab?.browse || tab.paging || tab.running) return;
-    if (!tab.browse.detailsLoaded) {
-      try { await loadBrowseDetails(tab); } catch (error) { showToast(errorText(error), "error"); return; }
+    // A different SQLite connection may have changed the schema or indexes.
+    // Refresh the metadata used to guard subsequent imports and exports too.
+    if (!tab.browse.detailsLoaded || (driverForTab(tab) === "sqlite" && state.connectionStatuses[tab.connectionId] === "connected")) {
+      const browse = tab.browse;
+      const oldVersion = tab.structure?.sqliteSchemaVersion;
+      tab.structurePending = true;
+      renderTabs();
+      try {
+        const details = await loadBrowseDetails(tab);
+        if (oldVersion != null && details?.sqliteSchemaVersion !== oldVersion) tab.result.schemaChanged = true;
+      } catch (error) { showToast(errorText(error), "error"); return; }
+      finally { tab.structurePending = false; renderTabs(); }
+      if (activeExecutionTab() !== tab || tab.browse !== browse || tab.running || tab.paging) return;
     }
     state.applyingBrowse = true;
-    setEditorValue(browseSql(tab.browse));
-    state.applyingBrowse = false;
+    try { setEditorValue(browseSql(tab.browse)); }
+    finally { state.applyingBrowse = false; }
     await runQuery({ preserveResult: true });
   });
   refs.beginTransaction?.addEventListener("click", () => changeTransaction("begin"));
@@ -7751,6 +8170,7 @@ function bindEvents() {
     void jumpBrowsePage(refs.pageJumpInput.value);
   });
   refs.copyResults.addEventListener("click", copyResults);
+  refs.exportWholeTable.addEventListener("click", chooseWholeTableExport);
   refs.resultMoreMenu.querySelectorAll('[data-export-format]').forEach(button => button.addEventListener("click", () => void exportResults(button.dataset.exportFormat)));
   refs.dataImportMenu.querySelectorAll('[data-import-format]').forEach(button => button.addEventListener("click", () => chooseTableImport(button.dataset.importFormat)));
   refs.tableImportFile.addEventListener("change", () => void readTableImport());
@@ -7878,7 +8298,7 @@ function bindEvents() {
     try {
       setEditorValue(
         formatSqlText(state.editor.state.doc.toString(), {
-          language: driverForTab() === "mysql" ? "mysql" : "postgresql",
+          language: ({ mysql: "mysql", sqlite: "sqlite" })[driverForTab()] || "postgresql",
           keywordCase: "upper",
           tabWidth: 2,
         }),
@@ -7893,8 +8313,9 @@ function bindEvents() {
     const file = refs.sqlFile.files[0];
     if (!file) return;
     try {
-      const content = await file.text();
       const current = activeExecutionTab();
+      const content = driverForTab(current) === "sqlite" ? (await readTransferFile(file, { format: "sql" })).sql : await file.text();
+      if (activeExecutionTab() !== current) throw new Error("当前标签已改变，请重新选择文件");
       const reusable = current && !current.sql.trim() && !current.browse && !current.redisKey && !current.structureOnly && !current.console && !current.running;
       if (!reusable && !addTab("", current?.connectionId || state.activeConnectionId, null, { newQuery: true })) return;
       setEditorValue(content);
@@ -8202,17 +8623,25 @@ const workspaceTabPalette = createCommandPalette({
 const commandPalette = createCommandPalette({
   getCommands: () => [
     { id: "new-query", title: newWorkspaceLabel(), description: newWorkspaceLabel() === "新建命令台" ? "打开 Redis 命令台" : "打开一个 SQL 草稿", keywords: "redis console sql query", shortcut: "⌘ T", group: "常用操作", run: () => addTab() },
-    { id: "new-connection", title: "新建连接", description: "PostgreSQL、MySQL 或 Redis", keywords: "connect database", group: "常用操作", run: () => refs.newConnection.click() },
+    { id: "new-connection", title: "新建连接", description: "PostgreSQL、MySQL、MariaDB、SQLite 或 Redis", keywords: "connect database", group: "常用操作", run: () => refs.newConnection.click() },
+    { id: "ai-model", title: "AI 模型设置", description: "配置智能导入与 SQL 修复使用的模型", keywords: "llm ollama chat completions", group: "常用操作", run: configureAi },
     { id: "search-objects", title: "快速打开对象", description: "搜索已加载的表、字段和 Redis key；Shift+Enter 看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
     { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: shortcut('⌘ J'), group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
     { id: 'pending-work', title: '查看待处理修改', description: '查找未保存的表和未提交的事务', group: '常用操作', run: () => attentionPalette.open() },
+    ...(driverForTab(activeTab()) === "sqlite" ? [
+      { id: "ai-repair", title: "AI 修复 SQL", description: "核对当前失败语句并在副本预演", group: "当前查询", disabled: !activeTab()?.executionSummary?.failure?.repair,
+        run: () => repairFailedSql(activeTab()?.executionSummary?.failure) },
+      { id: "ai-import", title: "智能导入数据", keywords: "AI Excel CSV JSON TXT XLSX", description: "在可写数据表中导入文件、核对字段并预演", group: "当前查询",
+        disabled: !activeTab()?.browse || activeTab()?.mode !== "write" || refs.dataImportButton.disabled || refs.dataImportButton.hidden,
+        run: () => refs.dataImportButton.click() },
+    ] : []),
     { id: "query-structure", title: "查看 SQL 引用的表结构", description: "只引用一张表时直接打开；引用多张表时用快速打开选择", group: "当前查询",
       disabled: !activeTab()?.connectionId || driverForTab(activeTab()) === "redis" || Boolean(activeTab()?.console), run: () => void showReferencedStructure() },
     { id: "format-sql", title: "格式化 SQL", disabled: refs.formatQuery.disabled || refs.formatQuery.hidden || !activeTab(), group: "当前查询", run: () => refs.formatQuery.click() },
     { id: "open-sql", title: "打开 SQL 文件", disabled: Boolean(activeExecutionTab()?.console || driverForTab(activeExecutionTab()) === "redis"), group: "常用操作", run: () => refs.importSql.click() },
     { id: "save-sql", title: "保存 SQL 文件", shortcut: "⌘ S", disabled: !activeTab() || refs.saveSql.hidden, group: "当前查询", run: () => refs.saveSql.click() },
     ...workspaceTabCommands(),
-    ...state.profiles.map(profile => ({ id: `connection-${profile.id}`, title: profile.name, description: `${profile.driver || "postgres"} · ${profile.host}:${profile.port}`, keywords: "连接 connection", group: "数据库连接", run: async () => {
+    ...state.profiles.map(profile => ({ id: `connection-${profile.id}`, title: profile.name, description: `${driverName(profile)} · ${connectionEndpoint(profile)}`, keywords: "连接 connection", group: "数据库连接", run: async () => {
       bindUnboundQuery(profile);
       await selectConnection(profile.id);
       updateEditorSchema(); renderTabs(); renderOutput(); persistTabs();

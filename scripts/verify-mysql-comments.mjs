@@ -1,4 +1,4 @@
-// Run generated COMMENT DDL only in a disposable, passwordless local container.
+// Run generated COMMENT DDL only in a disposable local container.
 // No saved application profiles, Keychain entries or user MySQL data are read.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,17 +13,21 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
 const container = `db-studio-comments-${suffix}`;
 const schema = `dbstudio_comment_${suffix}`;
-const directory = mkdtempSync(join(tmpdir(), 'db-studio-comments-'));
+const password = randomUUID();
+const generateOnly = process.argv[2] === '--generate';
+const directory = generateOnly ? null : mkdtempSync(join(tmpdir(), 'db-studio-comments-'));
 let running = false;
 let cargo;
 function docker(args, allowFailure = false) {
-  const result = spawnSync('docker', args, { encoding: 'utf8' });
+  const result = spawnSync('docker', args, {
+    encoding: 'utf8', env: { ...process.env, MYSQL_ROOT_PASSWORD: password },
+  });
   if (result.status !== 0 && !allowFailure) throw new Error(result.stderr || `docker exited ${result.status}`);
   return result;
 }
 function cleanup() {
   if (running) { docker(['rm', '-f', container], true); running = false; }
-  rmSync(directory, { recursive: true, force: true });
+  if (directory) rmSync(directory, { recursive: true, force: true });
 }
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
   cargo?.kill('SIGTERM');
@@ -54,16 +58,17 @@ const cases = modes.map((mode, index) => {
     comments: Object.fromEntries(rows.map(row => [row.name, row.comment])),
     alteredComments: Object.fromEntries(draft.map(row => [row.name, row.comment])) };
 });
-const probe = join(directory, 'comments.json');
+const probe = generateOnly ? process.argv[3] : join(directory, 'comments.json');
 writeFileSync(probe, JSON.stringify({ schema, cases }));
+if (generateOnly) process.exit(0);
 
 try {
   docker(['run', '--rm', '-d', '--name', container, '--publish', '127.0.0.1::3306',
-    '--tmpfs', '/var/lib/mysql:rw', '-e', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '-e', 'MYSQL_ROOT_HOST=%', 'mysql:latest']);
+    '--tmpfs', '/var/lib/mysql:rw', '-e', 'MYSQL_ROOT_PASSWORD', '-e', 'MYSQL_ROOT_HOST=%', 'mysql:8.4']);
   running = true;
   let ready = false;
   for (let attempt = 0; attempt < 120; attempt++) {
-    if (docker(['exec', container, 'mysqladmin', '-h127.0.0.1', '-uroot', '--silent', 'ping'], true).status === 0) { ready = true; break; }
+    if (docker(['exec', container, 'sh', '-c', 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h127.0.0.1 -uroot -Nse "SELECT 1"'], true).status === 0) { ready = true; break; }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (!ready) throw new Error('Disposable MySQL did not become ready');
@@ -73,7 +78,7 @@ try {
   console.log('Testing generated CREATE/ADD/MODIFY comments in four SQL modes on isolated MySQL.');
   cargo = spawn('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'db-studio',
     'mysql::tests::comment_ddl_runtime_contract', '--', '--ignored', '--nocapture'], {
-    cwd: root, stdio: 'inherit', env: { ...process.env, DB_STUDIO_MYSQL_COMMENT_PORT: port, DB_STUDIO_MYSQL_COMMENT_PROBE: probe },
+    cwd: root, stdio: 'inherit', env: { ...process.env, DB_STUDIO_MYSQL_COMMENT_PORT: port, DB_STUDIO_MYSQL_COMMENT_PROBE: probe, DB_STUDIO_MYSQL_COMMENT_PASSWORD: password },
   });
   const code = await new Promise((resolve, reject) => { cargo.once('error', reject); cargo.once('close', resolve); });
   if (code !== 0) throw new Error(`MySQL comment contract failed (${code})`);

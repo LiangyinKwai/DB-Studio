@@ -481,7 +481,8 @@ async fn mysql_read_only_and_disconnect_runtime_contract() {
         conn.query_drop(format!("INSERT INTO `{table}` VALUES (1)"))
             .await
             .unwrap();
-        conn.query_drop(format!("CREATE FUNCTION `{function}`() RETURNS INT MODIFIES SQL DATA SQL SECURITY INVOKER BEGIN UPDATE `{table}` SET id = id + 1; RETURN 1; END"))
+        // The result is constant. Declare that explicitly for servers with binary logging enabled.
+        conn.query_drop(format!("CREATE FUNCTION `{function}`() RETURNS INT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER BEGIN UPDATE `{table}` SET id = id + 1; RETURN 1; END"))
             .await.unwrap();
     }
     // The old prefix-only implementation executes both statements and deletes
@@ -596,17 +597,28 @@ async fn mysql_read_only_and_disconnect_runtime_contract() {
     .unwrap();
     assert_eq!(byte_capped.row_count, 8);
     assert_eq!(byte_capped.truncated_reason.as_deref(), Some("result_size"));
-    // A failure in a later result must survive draining after the first set
-    // has been truncated. It must never become a successful partial result.
-    let drain_error = mysql::execute_write(
+    // The client splits the batch. Report the exact failed statement after a truncated SELECT.
+    let batch_error = mysql::execute_write(
         &pool,
         &format!("SELECT id FROM `{table}`; SELECT * FROM `missing_{suffix}`"),
-        "drain-error",
+        "batch-error",
         Instant::now(),
     )
     .await
     .unwrap_err();
-    assert!(drain_error.contains("清理写入结果失败"), "{drain_error}");
+    assert!(batch_error.contains("第 2 条") && batch_error.contains("1146")
+        && batch_error.contains(&format!("missing_{suffix}")), "{batch_error}");
+
+    // CALL produces multiple results from one server statement. Draining the
+    // truncated first set must still surface an error in the next result.
+    let procedure = format!("dbstudio_drain_{suffix}");
+    let mut conn = pool.get_conn().await.unwrap();
+    conn.query_drop(format!("CREATE PROCEDURE `{procedure}`() BEGIN SELECT id FROM `{table}`; SELECT * FROM `missing_{suffix}`; END"))
+        .await.unwrap();
+    drop(conn);
+    let drain_error = mysql::execute_write(&pool, &format!("CALL `{procedure}`()"), "drain-error", Instant::now())
+        .await.unwrap_err();
+    assert!(drain_error.contains("1146") && drain_error.contains(&format!("missing_{suffix}")), "{drain_error}");
 
     let state = BackendState::default();
     let mut transaction = pool.get_conn().await.unwrap();
@@ -643,6 +655,9 @@ async fn mysql_read_only_and_disconnect_runtime_contract() {
                 .unwrap(),
             Some(0)
         );
+        conn.query_drop(format!("DROP PROCEDURE `{procedure}`"))
+            .await
+            .unwrap();
         conn.query_drop(format!("DROP FUNCTION `{function}`"))
             .await
             .unwrap();
@@ -802,10 +817,30 @@ async fn postgres_table_ddl_roundtrip_runtime_contract() {
                 .unwrap()
                 .replace("ddl_source", "ddl_copy")
         };
-        assert_eq!(
-            normalize(&serde_json::to_value(&details.columns).unwrap()),
-            normalize(&serde_json::to_value(&copy.columns).unwrap())
-        );
+        // A copied sequence has a new OID. Verify each ID against its actual
+        // owning column before comparing the portable fields across schemas.
+        for table in [&details, &copy] {
+            for column in &table.columns {
+                if let Some(sequence) = &column.sequence {
+                    let qualified = format!("{}.{}", table.schema, table.name);
+                    let expected: String = client.query_one(
+                        "SELECT pg_get_serial_sequence($1, $2)::regclass::oid::text",
+                        &[&qualified, &column.name],
+                    ).await.unwrap().get(0);
+                    assert_eq!(sequence.id, expected);
+                }
+            }
+        }
+        let column_metadata = |table: &ObjectDetails| {
+            let mut columns = table.columns.clone();
+            for column in &mut columns {
+                if let Some(sequence) = &mut column.sequence {
+                    sequence.id.clear();
+                }
+            }
+            normalize(&serde_json::to_value(columns).unwrap())
+        };
+        assert_eq!(column_metadata(&details), column_metadata(&copy));
         assert_eq!(
             normalize(&serde_json::to_value(&details.constraints).unwrap()),
             normalize(&serde_json::to_value(&copy.constraints).unwrap())
@@ -1533,4 +1568,50 @@ async fn postgres_catalog_and_query_runtime_contract() {
     .await
     .unwrap();
     assert_eq!(reusable.row_count, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/verify-mariadb.sh disposable MariaDB"]
+async fn mariadb_connection_catalog_and_sql() {
+    let profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+        "id": "mariadb-probe", "driver": "mariadb", "name":"test", "host":"127.0.0.1",
+        "port": env::var("KEYBAY_MARIADB_PORT").unwrap().parse::<u16>().unwrap(),
+        "database":"keybay_test", "user":"keybay"
+    })).unwrap();
+    assert!(profile.mysql_protocol());
+    let pool = mysql::connect(&profile, &env::var("KEYBAY_MARIADB_PASSWORD").unwrap()).unwrap();
+    let (db,version) = mysql::ping(&pool).await.unwrap();
+    assert_eq!(db.as_deref(), Some("keybay_test"));
+    assert!(version.contains("MariaDB"), "{version}");
+    assert!(mysql::list_databases(&pool).await.unwrap().iter().any(|item| item.current));
+    for sql in [
+        "CREATE TABLE orders (id BIGINT PRIMARY KEY, name VARCHAR(50), note VARCHAR(60) AS (upper(name)))",
+        "INSERT INTO orders VALUES(9223372036854775807, 'keybay', DEFAULT)",
+        "CREATE VIEW names AS SELECT name FROM orders"
+    ] { mysql::execute_write(&pool,sql,"write-probe",Instant::now()).await.unwrap(); }
+    let objects = mysql::load_schema_objects(&pool,db.as_deref()).await.unwrap();
+    assert!(objects.iter().any(|item| item.kind=="view" && item.name=="names"));
+    let table = objects.iter().find(|item| item.name=="orders").unwrap();
+    let details = mysql::load_object_details(&pool,&table.id,Some("table")).await.unwrap();
+    assert!(details.columns[0].primary_key && details.columns[2].generated);
+    assert!(details.definition.unwrap().contains("CREATE TABLE"));
+    assert!(mysql::execute_read_only(&pool,"SELECT 1; DELETE FROM orders","deny",Instant::now()).await.is_err());
+    let result = mysql::execute_read_only(&pool,"SELECT id, note FROM orders","read",Instant::now()).await.unwrap();
+    assert_eq!(result.rows[0], vec![Value::from("9223372036854775807"),Value::from("KEYBAY")]);
+    pool.disconnect().await.unwrap();
+}
+
+#[test]
+fn connection_config_atomic_replacement() {
+    let dir = env::temp_dir().join(format!("keybay-config-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("connections.json");
+    atomic_replace(&file, b"[]").unwrap();
+    let old = fs::File::open(&file).unwrap();
+    atomic_replace(&file, b"[{}]").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"[{}]");
+    assert_eq!(std::io::read_to_string(old).unwrap(), "[]");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

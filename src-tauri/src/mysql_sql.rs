@@ -30,10 +30,15 @@ fn words_mode(sql: &str, no_backslash: bool) -> Vec<String> {
                 while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') { index += 1; }
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                let executable = bytes.get(index + 2) == Some(&b'!');
-                let start = index + if executable { 3 } else { 2 };
+                // MariaDB can execute statements inside its own versioned comments.
+                let prefix = match &bytes[index..] {
+                    [b'/', b'*', b'!', ..] => 3,
+                    [b'/', b'*', b'M' | b'm', b'!', ..] => 4,
+                    _ => 2,
+                };
+                let start = index + prefix;
                 if let Some(end) = sql[start..].find("*/") {
-                    if executable {
+                    if prefix > 2 {
                         let body = sql[start..start + end].trim_start_matches(|ch: char| ch.is_ascii_digit() || ch.is_whitespace());
                         result.extend(words_mode(body, no_backslash));
                     }
@@ -181,6 +186,12 @@ mod tests {
         for sql in ["UPDATE t SET x=2; ALTER TABLE t ADD y INT", "CALL p()", "/*!80000 ALTER TABLE t ADD y INT */"] { assert!(validate(sql, true, false).is_err()); }
         for sql in ["COMMIT", "SET @@session.autocommit=0", "USE other", "/*!40101 SET AUTOCOMMIT=0 */"] { assert!(validate(sql, false, false).is_err()); }
         assert!(validate("UPDATE t SET x=2; SELECT x FROM t", true, false).is_ok());
+    }
+    #[test]
+    fn mariadb_versioned_comments_follow_transaction_rules() {
+        assert!(validate("/*M!100100 SET autocommit=0 */", false, false).is_err());
+        assert!(validate("/*M! ALTER TABLE t ADD a INT */", true, false).is_err());
+        assert_eq!(statements("/*M!100100 SELECT 1 */; SELECT 2", false).unwrap().len(), 2);
     }
     #[test]
     fn no_backslash_mode_keeps_real_statement_boundaries() {

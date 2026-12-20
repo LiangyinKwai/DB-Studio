@@ -1,6 +1,7 @@
+import { sqlDialect } from "./database-drivers.js";
 import { syntaxTree } from "@codemirror/language";
 import { CompletionContext } from "@codemirror/autocomplete";
-import { MySQL, PostgreSQL, schemaCompletionSource } from "@codemirror/lang-sql";
+import { MySQL, schemaCompletionSource } from "@codemirror/lang-sql";
 
 const relationKinds = new Set(["table", "partitioned_table", "view", "materialized_view", "foreign_table"]);
 
@@ -36,7 +37,9 @@ export function queryStructureObjects(text, catalog, { database, schema, searchP
     const scopes = names.length === 2 ? [names[0]] : paths;
     // Do not guess a table in an unrelated schema for an unqualified reference.
     for (const scope of scopes) {
-      const object = objects.find((item) => item.schema === scope && item.name === table);
+      const object = objects.find(item => driver === "sqlite"
+        ? item.schema.toLowerCase() === scope.toLowerCase() && item.name.toLowerCase() === table.toLowerCase()
+        : item.schema === scope && item.name === table);
       if (object) { matches.add(object); return; }
     }
     unresolved.add(names.join("."));
@@ -92,7 +95,7 @@ export function queryStructureObjects(text, catalog, { database, schema, searchP
       }
     }
   }
-  const tree = (driver === "mysql" ? MySQL : PostgreSQL).language.parser.parse(text);
+  const tree = sqlDialect(driver).language.parser.parse(text);
   for (let statement = tree.topNode.firstChild; statement; statement = statement.nextSibling) scan(statement);
   return { objects, referenced: [...matches], unresolved: [...unresolved] };
 }

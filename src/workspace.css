@@ -144,7 +144,7 @@ body #objectTree .tree-schema > summary { padding-left: 13px; padding-right: 7px
 body #objectTree .category-summary { padding-left: 21px; padding-right: 7px; cursor: pointer; }
 body #objectTree .tree-object { padding-left: 45px; padding-right: 7px; }
 body #objectTree .redis-key-object { padding-left: 29px; }
-body #objectTree[data-driver="mysql"] .mysql-database-objects > .tree-category > .category-summary { padding-left: 18px; }
+body #objectTree .mysql-database-objects > .tree-category > .category-summary { padding-left: 18px; }
 body #objectTree .tree-category .object-main[aria-current="true"] { color: var(--accent-focus); }
 body #objectTree .category-items { position: relative; }
 body #objectTree .category-items::before {
@@ -241,7 +241,7 @@ body [data-catalog-icon]:is([data-catalog-icon="database"], [data-catalog-icon="
 body #objectTree[data-driver] [data-catalog-icon] { color: var(--catalog-icon-color, var(--app-muted)); }
 body .tab-glyph[data-catalog-icon], body .structure-title .schema-icon[data-catalog-icon] { color: var(--catalog-icon-color); background: transparent; }
 body .tab-glyph[data-catalog-icon] .ui-icon, body .structure-title .schema-icon[data-catalog-icon] .ui-icon { width: 18px; height: 18px; }
-body #objectTree:is([data-driver="postgres"], [data-driver="mysql"]) :is(.tree-database > summary > .database-icon, .tree-schema > summary > .schema-icon) { color: var(--catalog-namespace); }
+body #objectTree:is([data-driver="postgres"], [data-driver="mysql"], [data-driver="mariadb"], [data-driver="sqlite"]) :is(.tree-database > summary > .database-icon, .tree-schema > summary > .schema-icon) { color: var(--catalog-namespace); }
 .catalog-icon-paper { fill: var(--catalog-icon-paper, transparent); }
 .catalog-icon-header { fill: currentColor; stroke: none; }
 .catalog-icon-frame { fill: color-mix(in srgb, currentColor 10%, transparent); stroke-width: 1.2; }
@@ -374,6 +374,7 @@ body .sql-summary-only .result-tabs { height: 30px; }
 .query-summary .summary-failure { color: var(--error); white-space: nowrap; }
 .query-summary .summary-unknown { white-space: nowrap; }
 .query-summary .summary-unknown, body .result-context.summary-unknown { color: var(--warning); }
+#summaryPager:not([hidden]) { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 4px 10px; color: var(--app-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .summary-preview { display: flex; align-items: center; gap: 8px; }
 .summary-preview .selectable-text { flex: 1; min-width: 0; }
 .summary-preview button {
@@ -425,23 +426,12 @@ body .ddl-view-tools { display: flex; align-items: center; gap: 8px; justify-con
 body .ddl-view-caption { color: var(--app-muted); font-size: 12px; }
 body .ddl-view-wrap[aria-pressed="true"] { color: var(--app-text); background: var(--selected-bg); box-shadow: inset 0 0 0 1px var(--accent-line); }
 body .ddl-view-dialog .dialog-actions { justify-content: flex-end; margin-top: 14px; }
-body .data-import-dialog { width: min(920px, calc(100vw - 40px)); max-height: calc(100vh - 50px); padding: 22px; overflow: auto; }
-body .data-import-form { display: grid; gap: 12px; }
-body .data-import-target { font-weight: 600; font-size: 12px; }
-body .data-import-file, body .data-import-feedback { font-size: 12px; color: var(--app-muted); overflow-wrap: anywhere; }
-body .data-import-feedback.error { color: var(--error); }
-body .data-import-options { display: flex; align-items: center; gap: 16px; }
-body .data-import-options label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-body .data-import-dialog select { max-width: 100%; min-width: 100px; padding: 6px; border: 1px solid var(--app-border); border-radius: 5px; background: var(--input-bg); color: var(--app-text); font: inherit; }
-body .data-import-mapping { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; max-height: 170px; overflow: auto; }
-body .data-import-mapping label { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11px; }
-body .data-import-mapping label > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-body .data-import-mapping select { flex: 1; min-width: 110px; max-width: 180px; }
-body .data-import-preview { max-height: 230px; overflow: auto; border: 1px solid var(--app-border); border-radius: 6px; }
-body .data-import-preview table { width: 100%; border-collapse: collapse; font-size: 11px; }
-body .data-import-preview th, body .data-import-preview td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--hairline); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body .data-import-preview th { position: sticky; top: 0; background: var(--app-panel); }
-body .data-import-sql { font-size: 12px; }
+body .sqlite-export-dialog { width: min(440px, calc(100vw - 40px)); padding: 22px; }
+.sqlite-export-dialog form { display: grid; gap: 14px; }
+.sqlite-export-dialog :is(.dialog-header,p) { margin: 0; overflow-wrap: anywhere; }
+.sqlite-export-dialog label { display: flex; align-items: center; gap: 16px; }
+.sqlite-export-dialog select { flex: 1; padding: 7px; border-radius: 5px; color: var(--app-text); background: var(--input-bg); border: 1px solid var(--app-border); }
+#wholeTableTransaction { color: var(--warning); }
 .mutation-field { align-items: start; }
 .mutation-field > label { line-height: 32px; }
 .mutation-field-value { display: grid; gap: 3px; min-width: 0; }
@@ -453,8 +443,6 @@ body .data-import-sql { font-size: 12px; }
 .mutation-temporal-options > summary:hover { background: var(--hover-bg); color: var(--app-text); }
 .mutation-temporal-picker { max-width: 100%; margin-top: 3px; }
 .mutation-field-value input[data-mutation-value] { color: var(--syntax-keyword); }
-body .data-import-sql pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-body .data-import-dialog .dialog-actions { justify-content: flex-end; }
 .result-tab { font-size: 12px; padding-inline: 13px; }
 body .result-footer { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-height: 38px; padding: 4px 12px; border-top: 1px solid var(--hairline); background: var(--app-panel); }
 body .result-footer-status { display: flex; align-items: center; gap: 8px; flex: 1 1 120px; min-width: 0; }
@@ -770,3 +758,16 @@ body .routine-editor .dialog-feedback { margin: 8px 0 0; white-space: pre-wrap; 
 body .routine-editor .dialog-actions { justify-content: flex-end; margin-top: 12px; }
 body .routine-editor-meta { margin-right: auto; color: var(--app-muted); font-size: 11px; }
 body .routine-editor .primary-btn kbd { margin-left: 8px; }
+
+#sqliteFileField { min-width: 0; }
+.sqlite-file-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.sqlite-file-row input { min-width: 0; flex: 1; }
+#connectionDriverMenu { max-height: min(260px, 45vh); overflow-y: auto; }
+#connectionModal.sqlite-driver .connection-form { min-height: 300px; align-content: start; }
+#connectionModal [hidden] { display: none !important; }
+
+/* SQLite has no inline comment field or table comment in its DDL. */
+body .sqlite-structure-editor .structure-table-naming { grid-template-columns: minmax(0, 1fr); }
+body .sqlite-structure-editor.create-table-dialog .structure-editor-table { min-width: 850px; }
+body .sqlite-structure-editor.create-table-dialog .structure-editor-table th:nth-child(3) { width: 30%; }
+body .sqlite-structure-editor.create-table-dialog .structure-editor-table th:nth-child(7) { width: 31%; }

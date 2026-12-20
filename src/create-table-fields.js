@@ -44,7 +44,7 @@ function validText(value) {
 }
 
 export function createDefaultSql(mode, value = '', driver = 'postgres') {
-  if (!['postgres', 'mysql'].includes(driver)) throw new Error('此驱动暂不支持可视化建表');
+  if (!['postgres', 'mysql', 'sqlite'].includes(driver)) throw new Error('此驱动暂不支持可视化建表');
   if (mode === 'none') return '';
   if (mode === 'null') return 'NULL';
   if (!['text', 'expression'].includes(mode)) throw new Error('默认值模式无效');
@@ -53,7 +53,7 @@ export function createDefaultSql(mode, value = '', driver = 'postgres') {
     if (!text.trim()) throw new Error('请输入默认值表达式');
     return text.trim();
   }
-  if (text.includes('\\')) {
+  if (driver !== 'sqlite' && text.includes('\\')) {
     const hex = Array.from(new TextEncoder().encode(text), byte => byte.toString(16).padStart(2, '0')).join('');
     return driver === 'mysql' ? `CONVERT(X'${hex}' USING utf8mb4)` : `convert_from(decode('${hex}', 'hex'), 'UTF8')`;
   }
@@ -62,6 +62,7 @@ export function createDefaultSql(mode, value = '', driver = 'postgres') {
 
 export function isIdentityType(dataType, driver = 'postgres') {
   const type = String(dataType ?? '').trim();
+  if (driver === 'sqlite') return /^integer$/i.test(type);
   if (driver === 'mysql') return /^(tinyint|smallint|mediumint|integer|int|bigint)(?:\(\d+\))?(?:\s+unsigned)?$/i.test(type);
   if (driver === 'postgres') return /^(smallint|integer|int|bigint)$/i.test(type);
   return false;

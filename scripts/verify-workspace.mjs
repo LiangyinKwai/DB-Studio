@@ -154,7 +154,12 @@ await check("Redis DB context menu replaces the browser default menu", async () 
   const beforeKeys = calls("execute_redis_command").length;
   await page.locator("#redisConsoleInput").fill("KEYS *");
   await page.locator("#redisConsoleRun").click();
+  await page.locator("#confirmActionModal").waitFor();
+  expect(calls("execute_redis_command").length === beforeKeys, "KEYS ran without risk confirmation");
+  expect((await page.locator("#confirmActionAlternative").innerText()).includes("SCAN"), "no SCAN alternative");
+  await page.locator("#confirmActionAccept").click();
   await waitFor(() => calls("execute_redis_command").length > beforeKeys, "Redis console KEYS");
+  expect(calls("execute_redis_command").at(-1).args.request.sql === "KEYS *", "wrong confirmed command");
   await page.screenshot({ path: join(evidenceDir, "redis-console.png"), fullPage: true });
   await page.locator("#closeRedisConsole").click();
   await waitFor(() => page.locator("#redisConsolePanel").isVisible().then((visible) => !visible), "close Redis console");
@@ -579,6 +584,22 @@ await check("connection driver choices switch fields and submit the selected dri
   expect(calls("test_connection").at(-1).args.request.profile.user === "root", "MySQL connection request did not use root");
   await modal.screenshot({ path: join(evidenceDir, "connection-mysql.png") });
   await modal.locator("#connectionDriverTrigger").click();
+  await modal.locator("[data-driver='mariadb']").click();
+  expect(await modal.locator("#connectionPort").inputValue() === "3306", "MariaDB port");
+  expect(await modal.locator("#connectionTlsField").isVisible(), "MariaDB TLS");
+  await modal.locator("#testConnection").click();
+  await waitFor(() => calls("test_connection").at(-1).args.request.profile.driver === "mariadb", "MariaDB profile");
+  await modal.locator("#connectionPassword").fill("fixture-only");
+  await modal.locator("#connectionDriverTrigger").click();
+  await modal.locator("[data-driver='sqlite']").click();
+  expect(await modal.locator("#connectionPassword").isHidden() && await modal.locator("#connectionHost").isHidden(), "SQLite network fields");
+  await modal.locator("#sqliteFile").fill("/tmp/fixture.sqlite");
+  await modal.locator("#testConnection").click();
+  await waitFor(() => calls("test_connection").at(-1).args.request.profile.driver === "sqlite", "SQLite profile");
+  const local = calls("test_connection").at(-1).args.request;
+  expect(local.password === "" && !local.profile.host && local.profile.sqlitePath === "/tmp/fixture.sqlite", "SQLite leaked network settings");
+  await modal.screenshot({ path: join(evidenceDir, "connection-sqlite.png") });
+  await modal.locator("#connectionDriverTrigger").click();
   await modal.locator("#connectionDriverMenu [data-driver='postgres']").click();
   expect(await modal.locator("#connectionDatabase").inputValue() === "postgres", "MySQL database leaked into PostgreSQL connection");
   expect(await modal.locator("#connectionUser").inputValue() === "postgres", "PostgreSQL username did not restore its default");
@@ -806,6 +827,77 @@ await check("Redis keyspace browsing, value editing, and key management stay dri
   await waitFor(() => calls("delete_redis_key").length > deleteCallsBefore, "Redis key delete");
   expect(calls("list_redis_keys").length > redisCallsBefore, "Redis key list did not refresh after delete");
   await ensureConnection("conn-dev");
+});
+
+await check("SQLite and MariaDB keep their saved providers, browse targets and quoting", async () => {
+  const view = await browser.newPage({ viewport: { width: 1060, height: 680 } });
+  view.setDefaultTimeout(6000);
+  const queries = [], errors = [];
+  view.on("pageerror", error => errors.push(error.message));
+  const profiles = [
+    { id: "files", name: "local", driver: "sqlite", sqlitePath: "/tmp/test.db", database: "main", user: "", host: "", port: 0 },
+    { id: "network", name: "store", driver: "mariadb", database: "", user: "tester", host: "maria.test", port: 3306 },
+  ];
+  await view.addInitScript(() => { window.__TAURI__ = { core: { invoke: (...args) => window.__fixture(...args) } }; });
+  await view.exposeFunction("__fixture", (command, args) => {
+    if (command === "list_connections") return profiles;
+    const id = args?.connectionId || args?.request?.connectionId;
+    const schema = id === "files" ? "main" : "warehouse";
+    const object = { id: "orders", name: "orders", qualifiedName: schema + ".orders", schema, kind: "table",
+      columns: [{ name: "id", dataType: "integer", primaryKey: true }] };
+    switch (command) {
+      case "connect_connection": return { connected: true, connectionId: id };
+      case "list_databases":
+      case "list_schemas": return [{ name: schema, current: true }];
+      case "get_query_context": return { database: schema, defaultSchema: schema, searchPath: [schema] };
+      case "get_schema_objects": return [object];
+      case "get_object_details":
+      case "get_object_ddl_details": return { ...object, definition: "CREATE TABLE orders (id INTEGER PRIMARY KEY)" };
+      case "execute_mutation":
+      case "execute_query":
+        queries.push({ command, ...args.request });
+        return { columns: ["id"], rows: [["9007199254740993"]], elapsed_ms: 1 };
+      default: throw new Error("Unexpected driver command " + command);
+    }
+  });
+  try {
+    await view.goto("http://127.0.0.1:" + port);
+    for (const profile of profiles) {
+      const local = profile.driver === "sqlite";
+      const label = local ? "SQLite" : "MariaDB";
+      const database = local ? "main" : "warehouse";
+      const card = view.locator('[data-connection-id="' + profile.id + '"]');
+      await card.waitFor();
+      expect((await card.innerText()).includes(label), "wrong provider label " + label);
+      await view.locator('[data-edit-id="' + profile.id + '"]').click();
+      expect(await view.locator("#connectionDriver").inputValue() === profile.driver, "wrong edit provider");
+      if (local) expect(await view.locator("#sqliteFile").inputValue() === profile.sqlitePath, "wrong file path");
+      await view.locator("#cancelConnection").click();
+      await card.click();
+      await view.locator('.tree-database[data-database="' + database + '"] > summary [data-tree-toggle]').click();
+      await view.locator("#objectSearch").fill("orders");
+      await view.locator('[data-object-id="orders"] .object-main').dblclick();
+      await waitFor(() => queries.at(-1)?.connectionId === profile.id, "browse " + label);
+      const request = queries.at(-1);
+      expect(request.database === database && request.schema === database, "wrong database " + label);
+      expect(request.sql.includes(local ? '"main"."orders"' : '`warehouse`.`orders`'), "wrong table quoting");
+      expect(request.sql.includes(local ? 'ORDER BY "id"' : 'ORDER BY `id`'), "missing primary key order");
+      if (local) {
+        expect(request.readOnly && request.command === "execute_query", "SQLite not locked on open");
+        await view.locator("#viewTableDdl").click();
+        await view.locator(".ddl-view-copy:not([disabled])").waitFor();
+        await view.locator(".ddl-view-done").click();
+        await view.locator("#openTableSql").click();
+        await setTabReadOnly(view, false);
+        expect(await view.locator("#beginTransaction").isVisible(), "SQLite manual transaction missing");
+        await view.locator("#sqlEditor .cm-content").fill("INSERT INTO orders VALUES(1);");
+        await view.locator("#runQuery").click();
+        await waitFor(() => queries.at(-1)?.command === "execute_mutation", "SQLite write mode");
+        expect(queries.at(-1).database === "main" && !queries.at(-1).readOnly, "wrong write target");
+      }
+    }
+    expect(!errors.length, errors.join(", "));
+  } finally { await view.close(); }
 });
 
 await page.screenshot({ path: join(evidenceDir, "workspace-after-regression.png"), fullPage: true });

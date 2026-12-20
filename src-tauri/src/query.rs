@@ -444,6 +444,8 @@ pub async fn execute_read_only_with_source(
         }
         let edit_source = if rows.is_empty() { None } else { query_edit_source(client, &statement, relation).await };
         Ok(QueryResponse {
+            sqlite_types: None,
+            sqlite_schema_changed: None,
             row_count: rows.len(),
             statement_count: 1,
             columns,
@@ -640,6 +642,8 @@ async fn execute_write_with_types(
             statement_summaries.clear();
         }
         Ok(QueryResponse {
+            sqlite_types: None,
+            sqlite_schema_changed: None,
             row_count: if columns.is_empty() {
                 affected_rows
             } else {

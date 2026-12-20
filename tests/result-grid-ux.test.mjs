@@ -247,3 +247,18 @@ test('copy from a selected column header exports values without copying other co
     assert.equal(copied, 'name\nGamma\nAlpha\nBeta\nNull');
   } finally { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; }
 });
+
+test('SQLite storage classes follow grid filters, row selection, sorting and column projection', () => {
+  const grid = gridState();
+  grid.rows = [['1', 'one'], ['1', 'two'], ['2', null]];
+  grid.visibleOrder = [2, 0, 1];
+  grid.selected = new Set([0, 2]);
+  const types = ['it', 'tt', 'in'];
+  assert.deepEqual(grid.getSelectedData(types).sqliteTypes, ['in', 'it']);
+  grid.selected.clear();
+  grid.selectedColumns = new Set([0]);
+  grid.visibleOrder = [1, 0];
+  assert.deepEqual(grid.getSelectedData(types), {
+    columns: ['id'], rows: [['1'], ['1']], sqliteTypes: ['t', 'i'],
+  });
+});
