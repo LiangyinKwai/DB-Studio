@@ -1,11 +1,11 @@
-import { SQLite } from '@codemirror/lang-sql';
+import { sqlDialect } from '../database-drivers.js';
 import { classHighlighter, highlightTree } from '@lezer/highlight';
 import { diffWordsWithSpace } from 'diff';
 import { element } from './dialog.js';
 
-function renderCode(host, text, changes, marker) {
+function renderCode(host, text, changes, marker, dialect) {
   const tokens = [];
-  highlightTree(SQLite.language.parser.parse(text), classHighlighter, (from, to, css) => {
+  highlightTree(sqlDialect(dialect).language.parser.parse(text), classHighlighter, (from, to, css) => {
     tokens.push({ from, to, css });
   });
   // Intersect token and change spans without treating SQL as HTML. Line
@@ -35,7 +35,7 @@ function renderCode(host, text, changes, marker) {
   host.replaceChildren(fragment);
 }
 
-export function renderDiff(before, after, original, patch) {
+export function renderDiff(before, after, original, patch, dialect = 'sqlite') {
   const diff = Math.max(original.length, patch.length) <= 32000
     ? diffWordsWithSpace(original, patch, { timeout: 60, maxEditLength: 1000 }) : undefined;
   const lines = Math.max(...[original, patch].map(text => text.split('\n').reduce((n, row) => n + Math.max(1, Math.ceil(row.length / 48)), 0)));
@@ -53,7 +53,7 @@ export function renderDiff(before, after, original, patch) {
     if (!added) from += value.length;
     if (!removed) to += value.length;
   }
-  renderCode(before, original, minus, 'del');
-  renderCode(after, patch, plus, 'ins');
+  renderCode(before, original, minus, 'del', dialect);
+  renderCode(after, patch, plus, 'ins', dialect);
   return true;
 }

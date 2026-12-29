@@ -1,7 +1,7 @@
 import { button, element, icon, message, modal, requestId, status } from './dialog.js';
 import { modelTarget, openAiSettings } from './settings.js';
 import { typeLabel, targetKind } from './import.js';
-import { localRepair } from './repair.js';
+import { localRepair, matchingTables } from './repair.js';
 
 function selectableGroup(title, items) {
   const group = element('section', null, 'kb-field-group');
@@ -43,9 +43,10 @@ function tablePicker(objects, identifiers) {
   const section = element('section', null, 'kb-schema-picker');
   const head = element('div', null, 'kb-row');
   section.append(head);
-  const tables = objects.filter(t => t.name && t.columns?.length && t.columns.length <= 512)
-    .sort((a, b) => Number(identifiers.has(b.name.toLowerCase())) - Number(identifiers.has(a.name.toLowerCase())));
-  const chosen = new Set(tables.filter(t => identifiers.has(t.name.toLowerCase())).slice(0, 12));
+  const tables = objects.filter(t => t.name && t.columns?.length && t.columns.length <= 512);
+  const names = new Set(matchingTables(tables.map(table => table.name), identifiers));
+  tables.sort((a, b) => Number(names.has(b.name)) - Number(names.has(a.name)));
+  const chosen = new Set(tables.filter(t => names.has(t.name)).slice(0, 12));
   const title = element('strong');
   const clear = button('全部移除', null, () => {
     chosen.clear();
@@ -127,7 +128,8 @@ export function requestSuggestion({ ai, input, objects = [], identifiers, privac
     content.append(hint);
     read = () => {
       const tables = picker.read();
-      const spelling = localRepair(input.sql, input.diagnostic, tables)?.spelling;
+      const suggestion = localRepair(input.sql, input.diagnostic, tables, { dialect: input.dialect });
+      const spelling = suggestion?.keyword ? null : suggestion?.spelling;
       hint.hidden = !spelling;
       hint.textContent = spelling ? `附带本地拼写候选 · ${spelling.before} → ${spelling.after}` : '';
       return { ...input, tables, ...(spelling ? { spelling } : {}) };

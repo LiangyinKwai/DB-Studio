@@ -42,7 +42,6 @@ try {
   await page.locator('#addQueryTab').click();
   await selectPostgresTarget(page, 'app', 'public');
   let editor = page.locator('#sqlEditor .cm-content');
-  const sqlEditor = editor;
   const cdp = await context.newCDPSession(page);
   const text = () => editor.evaluate(element => [...element.querySelectorAll('.cm-line')].map(line => {
     const copy = line.cloneNode(true);
@@ -340,8 +339,8 @@ try {
     assert.equal(fixture.callsFor('execute_redis_command').at(-1)?.args.request.sql, 'ping');
   });
   await page.locator('#addQueryTab').click();
-  editor = sqlEditor;
-  await check('Redis query tabs share the IME fix and string protection', async () => {
+  await page.locator('.tab-select[aria-selected="true"]').filter({ hasText: '命令台' }).waitFor();
+  await check('New Redis console tabs share the IME fix and string protection', async () => {
     await reset(); await preedit('ge t'); await commit('ge t');
     assert.equal(await text(), 'get');
     await reset('SET key "'); await preedit('se l'); await commit('se l');

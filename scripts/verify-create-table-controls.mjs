@@ -28,8 +28,8 @@ const row = index => designer.locator('tbody > tr').nth(index);
 const field = (index, name) => row(index).locator(`[data-field="${name}"]`);
 const parameter = (index, name) => row(index).locator(`[data-type-parameter="${name}"]`);
 const mode = index => row(index).locator('[data-default-mode]');
-const preview = () => designer.locator('.structure-sql-preview pre').innerText();
-const save = () => designer.getByRole('button', { name: '下一步', exact: true });
+const preview = () => designer.locator('.structure-sql-preview pre').textContent();
+const save = () => designer.getByRole('button', { name: '创建表', exact: true });
 const add = async (name, type) => {
   await designer.getByRole('button', { name: '＋ 添加字段', exact: true }).click();
   const index = await designer.locator('tbody > tr').count() - 1;
@@ -37,10 +37,15 @@ const add = async (name, type) => {
   if (type) await field(index, 'dataType').fill(type);
   return index;
 };
-const open = async (connection, database) => {
+const tableName = designer.getByLabel('表名', { exact: true });
+const open = async (connection, database, name) => {
   await page.locator(`[data-connection-id="${connection}"]`).click();
   await page.locator(`.tree-database[data-database="${database}"] > summary`).click({ button: 'right' });
   await page.locator('[data-context-action="create-table"]').click(); await designer.waitFor();
+  assert.equal(await field(0, 'name').evaluate(node => node === document.activeElement), true, 'new tables initially focus the first field name');
+  assert.ok(await tableName.isVisible());
+  assert.ok(await save().isDisabled(), 'a table needs a name');
+  await tableName.fill(name);
 };
 const chooseType = async (index, type) => {
   await row(index).locator('.column-type-trigger').click();
@@ -48,24 +53,23 @@ const chooseType = async (index, type) => {
 };
 const finish = async name => {
   const mutationCount = fixture.callsFor('execute_mutation').length;
-  await save().click();
-  const tableName = designer.getByLabel('表名', { exact: true });
+  await tableName.focus();
   assert.deepEqual(await tableName.evaluate(input => [
     input === document.activeElement, input.getAttribute('autocorrect'), input.getAttribute('autocapitalize'), input.spellcheck,
   ]), [true, 'off', 'off', false]);
-  assert.equal(fixture.callsFor('execute_mutation').length, mutationCount, 'Next opens the naming step without creating the table');
-  await tableName.fill(name);
-  const sql = await preview(); await designer.getByRole('button', { name: '创建表', exact: true }).click();
+  assert.equal(await tableName.inputValue(), name);
+  await designer.locator('.structure-sql-preview summary').click();
+  assert.equal(fixture.callsFor('execute_mutation').length, mutationCount, 'preview does not create a table');
+  const sql = await preview(); await save().click();
   await designer.waitFor({ state: 'hidden' });
+  assert.equal(fixture.callsFor('execute_mutation').length, mutationCount + 1);
   assert.equal(fixture.callsFor('execute_mutation').at(-1).args.request.sql, sql);
   return sql;
 };
 try {
   await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: 'networkidle' });
-  await open('conn-dev', 'app');
-  assert.equal(await field(0, 'name').evaluate(node => node === document.activeElement), true, 'new tables initially focus the first field name');
+  await open('conn-dev', 'app', 'control_fields_pg');
   assert.equal(await mode(0).isDisabled(), true); assert.equal(await field(0, 'nullable').isDisabled(), true);
-  assert.equal(await designer.getByLabel('表名', { exact: true }).isHidden(), true);
   await field(0, 'dataType').focus();
   assert.deepEqual(await designer.locator('.column-type-option').evaluateAll(nodes => nodes.slice(0, 8).map(node => node.dataset.value)), ['bigint', 'integer', 'text', 'varchar(255)', 'numeric(12,2)', 'boolean', 'jsonb', 'timestamp with time zone']);
   assert.equal(await field(0, 'dataType').evaluate(node => node.selectionEnd - node.selectionStart), 6);
@@ -102,7 +106,7 @@ try {
   await page.keyboard.press('ArrowDown'); assert.equal(await parameter(label, 'length').inputValue(), '64');
   await increment.focus(); await page.keyboard.press('Enter'); await page.keyboard.press('Space');
   assert.equal(await parameter(label, 'length').inputValue(), '66', 'keyboard activation changes exactly one step');
-  assert.equal(await designer.getByLabel('表名', { exact: true }).isHidden(), true, 'stepper buttons must not submit the form');
+  assert.equal(fixture.callsFor('execute_mutation').length, 0, 'stepper buttons must not submit the form');
   await parameter(label, 'length').fill('1'); assert.equal(await decrement.isDisabled(), true);
   assert.equal(await parameter(label, 'length').inputValue(), '1', 'length cannot fall below its minimum');
   await parameter(label, 'length').fill('9007199254740993'); await increment.click();
@@ -142,7 +146,7 @@ try {
   await field(amount, 'dataType').press('ArrowDown'); await field(amount, 'dataType').press('Enter');
   assert.equal(await field(amount, 'dataType').inputValue(), 'numeric(18,4)', 'keyboard type selection preserves explicit precision');
   await parameter(amount, 'precision').press('Enter');
-  assert.equal(await designer.getByLabel('表名', { exact: true }).isHidden(), true, 'Enter in numeric parameters never advances to naming');
+  assert.equal(fixture.callsFor('execute_mutation').length, 0, 'Enter in numeric parameters never submits the form');
   assert.equal(await parameter(amount, 'precision').evaluate(node => node === document.activeElement), true);
   assert.equal(await field(amount, 'dataType').inputValue(), 'numeric(18,4)');
   await parameter(amount, 'precision').fill(''); assert.equal(await save().isDisabled(), true);
@@ -198,16 +202,16 @@ try {
   await designer.locator('.structure-editor-scroll').evaluate(node => { node.scrollTop = 0; });
   await designer.screenshot({ path: resolve(evidence, 'postgres-1060.png') });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await save().click(); await designer.getByLabel('表名', { exact: true }).fill('control_fields_pg');
-  await designer.getByRole('button', { name: '返回编辑', exact: true }).click();
+  await designer.getByRole('tab', { name: '索引', exact: true }).click();
+  await designer.getByRole('tab', { name: '字段', exact: true }).click();
   assert.equal(await mode(label).inputValue(), 'text'); assert.equal(await parameter(amount, 'precision').inputValue(), '18');
   const pgSql = await finish('control_fields_pg');
   assert.match(pgSql, /"label" varchar\(64\) DEFAULT \(''\)/);
   assert.match(pgSql, /"amount" numeric\(18,4\) NOT NULL DEFAULT \(0\)/);
   assert.match(pgSql, /"optional" text DEFAULT \(NULL\)/);
-  checks.push('PG exact CREATE SQL, preserved naming-stage drafts and compact themed layout');
+  checks.push('PG exact CREATE SQL, drafts preserved across tabs and compact themed layout');
 
-  await open('mysql-local', 'warehouse');
+  await open('mysql-local', 'warehouse', 'control_fields_mysql');
   await row(0).locator('.column-type-trigger').click();
   assert.deepEqual(await designer.locator('.column-type-option').evaluateAll(nodes => nodes.slice(0, 8).map(node => node.dataset.value)), ['bigint', 'int', 'varchar(255)', 'decimal(12,2)', 'boolean', 'datetime', 'json', 'text']);
   await field(0, 'name').click();

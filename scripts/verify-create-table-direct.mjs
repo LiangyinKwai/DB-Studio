@@ -39,7 +39,6 @@ const field = (index, name) => row(index).locator(`[data-field="${name}"]`);
 const parameter = (index, name) => row(index).locator(`[data-type-parameter="${name}"]`);
 const mode = index => row(index).locator('[data-default-mode]');
 const preview = () => designer.locator('.structure-sql-preview pre').innerText();
-const save = () => designer.getByRole('button', { name: '下一步', exact: true });
 const add = async (name, type) => {
   await designer.getByRole('button', { name: '＋ 添加字段', exact: true }).click();
   const index = await designer.locator('tbody > tr').count() - 1;

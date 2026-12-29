@@ -4,7 +4,7 @@ import { requestSuggestion } from './request.js';
 
 // One editor owns one exact sheet and delimiter. The parent replaces it on
 // reload, so a delayed suggestion can never migrate to the next sheet.
-export function createMappingEditor({ host, data, fields, sqlite, ai, current, changed, pendingChanged }) {
+export function createMappingEditor({ host, data, fields, smart, ai, current, changed, pendingChanged }) {
   const profiles = profileColumns(data);
   const manual = new Set(), accepted = new Map(), offered = new Map();
   let mapping = [], origin = '', page = 0, revision = 0;
@@ -34,7 +34,7 @@ export function createMappingEditor({ host, data, fields, sqlite, ai, current, c
   const lines = find('[data-lines]'), pager = find('.kb-pages'), search = find('[data-search]');
   suggest.prepend(icon('Sparkles')); undo.prepend(icon('Undo2'));
   suggest.hidden = !ai;
-  local.hidden = !sqlite;
+  local.hidden = !smart;
   search.hidden = profiles.length <= 8;
   const eligible = fields.map((field, id) => ({ ...field, id })).filter(field => !field.generated);
   const byName = new Map(eligible.map(field => [field.name, field]));
@@ -105,7 +105,7 @@ export function createMappingEditor({ host, data, fields, sqlite, ai, current, c
     const cell = line.querySelector('.kb-review');
     cell.replaceChildren();
     const acceptedItem = accepted.get(id);
-    const risk = sqlite && target ? mappingRisk(profiles[id], target) : '';
+    const risk = smart && target ? mappingRisk(profiles[id], target) : '';
     line.dataset.state = risk || offer?.risk ? 'risk' : offer ? 'pending' : target ? 'matched' : 'skip';
     if (offer) {
       const type = fields[offer.target].dataType || '';

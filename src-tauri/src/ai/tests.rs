@@ -219,3 +219,23 @@ async fn cancellation_closes_inflight_requests_and_releases_the_request_id() {
     assert!(service.active.lock().unwrap().is_empty());
     assert!(!path.0.exists());
 }
+
+#[test]
+fn repair_dialects_are_allowlisted_and_sqlite_payloads_stay_compatible() {
+    let original =
+        json!({"task":"repair","diagnostic":"syntax error","sql":"SELECT :kb_1","tables":[]});
+    let input: Input = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(serde_json::to_value(input).unwrap(), original);
+    for dialect in ["mysql", "mariadb", "arbitrary", "postgres", "MYsql"] {
+        let mut message = original.clone();
+        message["dialect"] = json!(dialect);
+        let parsed = serde_json::from_value::<Input>(message.clone());
+        if matches!(dialect, "mysql" | "mariadb") {
+            let input = parsed.unwrap();
+            input.validate().unwrap();
+            assert_eq!(serde_json::to_value(input).unwrap(), message);
+        } else {
+            assert!(parsed.is_err());
+        }
+    }
+}

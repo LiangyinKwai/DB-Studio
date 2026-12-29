@@ -20,6 +20,7 @@ mod catalog;
 mod clipboard;
 mod mysql;
 mod mysql_sql;
+mod mysql_preview;
 mod query;
 mod query_context;
 #[path = "redis.rs"]
@@ -285,6 +286,7 @@ type OperationGates = Mutex<std::collections::HashMap<String, std::sync::Weak<to
 #[derive(Default)]
 struct BackendState {
     ai: ai::Service,
+    mysql_previews: mysql_preview::Service,
     profile_updates: tokio::sync::Mutex<()>,
     sqlite: sqlite::Sessions,
     /// Long-lived connections are owned by application state. Query commands
@@ -2048,6 +2050,66 @@ async fn execute_mutation_with_client(
     result
 }
 
+async fn mysql_preview_source(
+    app: &AppHandle,
+    state: &BackendState,
+    target: &mysql_preview::Target,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<mysql_async::Pool>, mysql_preview::Source), String> {
+    let database = Some(target.database.as_str());
+    let key = transaction_key(&target.connection_id, database, "");
+    let guard = mysql_operation_guard(state, &key).await?;
+    let (profile, _) = find_profile(app, state, &target.connection_id)?;
+    let source = mysql_preview::Source::bind(&profile, target)?;
+    if state.mysql_transactions.lock().map_err(|_| "读取事务状态失败")?.contains_key(&key) {
+        return Err("请先提交或回滚手动事务，再进行隔离预演或正式导入".into());
+    }
+    let pool = mysql_pool_for_database(app, state, &target.connection_id, database).await?;
+    Ok((guard, pool, source))
+}
+
+#[command]
+async fn mysql_repair_context(
+    app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target,
+) -> Result<Value, String> {
+    let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
+    timeout(QUERY_TIMEOUT, mysql_preview::repair_context(&pool, &source))
+        .await.map_err(|_| timeout_error("读取 SQL 修复环境"))?
+}
+
+#[command]
+async fn mysql_preview_plan(
+    app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, tables: Vec<String>,
+) -> Result<Value, String> {
+    let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
+    state.mysql_previews.plan(&pool, source, tables).await
+}
+
+#[command]
+async fn preview_mysql(
+    app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, request: mysql_preview::Request,
+) -> Result<Value, String> {
+    let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
+    state.mysql_previews.run(&pool, source, request).await
+}
+
+#[command]
+fn mysql_preview_progress(state: State<'_, BackendState>, query_id: String) -> Result<Value, String> {
+    state.mysql_previews.progress(&query_id)
+}
+
+#[command]
+fn discard_mysql_preview(state: State<'_, BackendState>, id: String) -> Result<(), String> {
+    state.mysql_previews.discard(&id)
+}
+
+#[command]
+async fn apply_mysql_import(
+    app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, confirmation: mysql_preview::Confirmation,
+) -> Result<Value, String> {
+    let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
+    state.mysql_previews.apply(&pool, source, confirmation).await
+}
+
 // A dedicated command keeps a preview request from ever falling back to
 // a live mutation, even when frontend and backend versions differ.
 #[command]
@@ -2271,6 +2333,7 @@ async fn execute_query(
 
 #[command]
 async fn cancel_query(state: State<'_, BackendState>, query_id: String) -> Result<bool, String> {
+    if state.mysql_previews.cancel(&query_id)? { return Ok(true); }
     if state.sqlite.cancel(&query_id)? { return Ok(true); }
     if let Some(cancelled) = mysql::cancel_query(&query_id).await? { return Ok(cancelled); }
     let active = state
@@ -2340,6 +2403,12 @@ pub fn run() {
             begin_transaction,
             commit_transaction,
             rollback_transaction,
+            mysql_repair_context,
+            mysql_preview_plan,
+            preview_mysql,
+            mysql_preview_progress,
+            discard_mysql_preview,
+            apply_mysql_import,
             preview_sqlite_import,
             preview_sqlite_repair,
             execute_mutation,

@@ -12,7 +12,7 @@ Keybay 是一款支持 PostgreSQL、MySQL、MariaDB、SQLite 和 Redis 的桌面
 2. 连接 PostgreSQL、MySQL、MariaDB 或 SQLite 后，双击左侧的表查看数据。新建查询标签，确认目标数据库，按 `⌘ Enter` 执行 SQL。选中部分 SQL 即可单独执行。
 3. 连接 Redis 后，展开逻辑库浏览 Key，或右键点击逻辑库打开命令台。可以先执行 `PING` 检查连接。
 
-## SQLite 与 MariaDB
+## SQLite、MySQL 与 MariaDB
 
 **SQLite** 随应用一起构建。选择本机已有的 SQLite 文件，或输入绝对路径，点击「测试连接」。连接不会创建新文件，也无需用户名或密码。删除连接会保留数据库文件。
 
@@ -37,13 +37,14 @@ Keybay 是一款支持 PostgreSQL、MySQL、MariaDB、SQLite 和 Redis 的桌面
 - **批量执行**　SQLite 负责识别语句边界，包括字符串中的分号和触发器体。每批最多 20,000 条，限时 30 秒，可中途停止。普通查询结果最多 1,000 行或 8 MiB。长语句在执行摘要中显示片段，完整 SQL 保留在编辑器。64 位整数以十进制文本传递。
 - **事务边界**　默认整批执行成功后提交。在手动事务内，通常只撤销失败批次，之前成功的写入仍待提交。若 SQLite 因冲突策略或中断结束了整个事务，界面会提示回滚并使旧结果失效。独立脚本支持 `BEGIN [DEFERRED] [TRANSACTION]` 配合末尾的 `COMMIT`、`END` 或 `ROLLBACK`。不支持嵌套事务脚本、`BEGIN IMMEDIATE`、`BEGIN EXCLUSIVE`、附加数据库或跨语句临时表。
 
-### SQLite 智能导入与 SQL 修复
+### SQLite、MySQL 与 MariaDB 智能导入和 SQL 修复
 
 顶部「AI 模型」可选择 Docker Desktop、Ollama、LM Studio 或自定义 Chat Completions 服务。模型默认关闭，每次请求前都能检查发送内容。可在本地使用字段别名和拼写提示。
 
 - **智能导入**　选择文件后逐列核对建议。可检查重复键、前导零、精度和单位风险，逐行定位冲突并导出问题行。采纳建议后要先在副本完成试导入，再确认写入。
-- **SQL 修复**　从 SQLite 执行错误进入，比较原语句与修复草稿，在副本预演原执行范围。通过后可写回编辑器，支持撤销，正式运行仍由用户操作。
-- 详见[配置、示例与数据发送范围](docs/AI-CHANGE-PREVIEW.md)。预演需结束手动事务，数据库副本上限为 32 MiB。
+- **SQL 修复**　从执行摘要的「AI 修复」进入，比较原语句与修复草稿。预演通过后可写回编辑器，也可撤销。运行 SQL 需要另行操作。MySQL 和 MariaDB 支持单条语句及明确回滚的完整事务脚本。
+- **副本范围**　SQLite 使用内存副本。MySQL 和 MariaDB 使用本地 Docker，先确认目标表和外键关联表，再只读复制到临时实例。每次最多 12 张 InnoDB 表、20,000 行、32 MiB。预演前请先结束手动事务。
+- **本机准备**　预演 MySQL 8.4 或 MariaDB 11.4 可分别准备 `mysql:8.4`、`mariadb:11.4` 镜像。应用不会自动下载镜像。模型和数据库预演独立配置，使用远程模型也需要本机数据库镜像。详见[操作示例、数据发送范围和兼容边界](docs/AI-CHANGE-PREVIEW.md)。
 
 ### MariaDB
 
@@ -96,6 +97,8 @@ npm run tauri -- dev
 | `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 运行 Rust 测试，包含临时 SQLite 文件读写、取消与回滚 |
 | `sh scripts/verify-mysql.sh` | 在一次性 Docker MySQL 8.4 实例运行 11 项真库测试，覆盖只读、事务、结果截断、元数据和四种 SQL 模式下的字段注释 |
 | `sh scripts/verify-mariadb.sh` | 在 Docker 中启动一次性 MariaDB 11.4，使用本机随机端口，结束后自动移除容器 |
+| `sh scripts/verify-mysql-preview.sh native` | 在临时 MySQL 与 MariaDB 上核对快照、事务、权限、数据冲突、取消及一次性确认 |
+| `sh scripts/verify-mysql-preview.sh all` | 构建前端后运行上述真库用例及浏览器回归。另可选 `docker-ai` 验证已安装的本机模型 |
 | `node scripts/verify-sqlite-tools.mjs` | 构建前端后用 Playwright 连接 Rust 测试进程，使用独立的 SQLite 临时文件验证改表、导入导出、批量 SQL、智能映射和 SQL 修复 |
 | `node scripts/verify-sqlite-tools.mjs ai` | 用本机模拟模型服务和真实 SQLite 验证建议、脱敏、预演及写回，另可选择 [Docker 模型回归](docs/AI-CHANGE-PREVIEW.md) |
 | `node scripts/verify-sqlite-workspace.mjs` | 构建前端后用 Playwright 和 Node.js 22.19+ 的内存 SQLite 验证跨标签事务、网格编辑及切换文件 |

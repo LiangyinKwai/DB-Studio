@@ -1,12 +1,12 @@
 import {
-  createElement, Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database,
+  createElement, Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container,
   ShieldCheck, CircleCheck, CircleAlert, X, WandSparkles, LoaderCircle,
   GitCompareArrows, Undo2, Check, LockKeyhole, Eye, Table2, FlaskConical,
   ChevronRight, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 } from 'lucide';
 
 const icons = {
-  Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, ShieldCheck, CircleCheck,
+  Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container, ShieldCheck, CircleCheck,
   CircleAlert, X, WandSparkles, LoaderCircle, GitCompareArrows, Undo2, Check, LockKeyhole,
   Eye, Table2, FlaskConical, ChevronRight, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 };

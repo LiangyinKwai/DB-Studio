@@ -7,6 +7,10 @@ export const typeLabel = {
 
 export function targetKind(field) {
   const type = String(field.dataType || '').trim().toUpperCase();
+  if (/^BIT\b/.test(type)) return /^BIT\s*\(\s*1\s*\)|^BIT$/.test(type) ? 'boolean' : 'integer';
+  if (/^BOOL(?:EAN)?\b/.test(type)) return 'boolean';
+  if (/^(?:VAR)?BINARY\b/.test(type)) return 'blob';
+  if (/^(?:ENUM|SET|JSON|UUID)\b/.test(type)) return 'text';
   if (type.includes('INT')) return 'integer';
   if (/CHAR|CLOB|TEXT/.test(type)) return 'text';
   if (!type || type === 'ANY') return 'unknown';
@@ -124,7 +128,15 @@ export function localMappings(input) {
   return candidates.filter(item => candidates.filter(other => other.target === item.target).length === 1);
 }
 
-export function duplicateKeys(data, fields, mapping) {
+function comparableKey(value, field, storage, driver) {
+  if (driver !== 'mysql') return sqliteTransferLiteral(value, field, storage);
+  if (/^(?:tinyint|smallint|mediumint|int|integer|bigint|bit)\b/i.test(field.dataType) && /^[+-]?\d+$/.test(String(value))) {
+    return BigInt(value).toString();
+  }
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
+export function duplicateKeys(data, fields, mapping, driver = 'sqlite') {
   const keys = fields.filter(field => field.primaryKey).map(field => ({ field, id: mapping.indexOf(field.name) }));
   if (!keys.length || keys.some(k => k.id < 0)) return [];
   const seen = new Map(), duplicates = [];
@@ -132,7 +144,7 @@ export function duplicateKeys(data, fields, mapping) {
     if (keys.some(k => row[k.id] == null)) return;
     let key;
     try {
-      key = JSON.stringify(keys.map(({ field, id }) => sqliteTransferLiteral(row[id], field, data.sqliteTypes?.[i]?.[id])));
+      key = JSON.stringify(keys.map(({ field, id }) => comparableKey(row[id], field, data.sqliteTypes?.[i]?.[id], driver)));
     } catch { return; } // The ordinary compiler reports invalid typed values.
     if (seen.has(key)) duplicates.push({ row: i + 1, first: seen.get(key) });
     else seen.set(key, i + 1);

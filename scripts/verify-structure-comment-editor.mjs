@@ -5,6 +5,7 @@ import { chromium } from './playwright-import.mjs';
 
 const moduleSource = readFileSync(new URL('../src/structure-comment-editor.js', import.meta.url), 'utf8');
 const valueSource = readFileSync(new URL('../src/structure-comment-value.js', import.meta.url), 'utf8');
+const backdropSource = readFileSync(new URL('../src/dialog-backdrop.js', import.meta.url), 'utf8');
 const html = `<!doctype html><meta charset="utf-8"><style>
 dialog { width: 600px; padding: 20px; } dialog::backdrop { background: #0006; }
 .dialog-header,.structure-comment-footer { display:flex; justify-content:space-between; gap:20px; }
@@ -12,6 +13,8 @@ textarea { box-sizing:border-box; width:100%; min-height:250px; white-space:pre-
 </style><dialog id="parent"><form id="parentForm"><button type="button" id="open">展开备注</button><button type="submit">创建表</button></form></dialog>
 <script type="module">
 import {createStructureCommentEditor} from '/editor.js';
+import {initDialogBackdropDismissal} from '/dialog-backdrop.js';
+initDialogBackdropDismissal();
 window.draft = '原备注'; window.changes = []; window.sqlExecutions = 0;
 const parent = document.querySelector('#parent'), form = document.querySelector('form'), anchor = document.querySelector('#open');
 form.addEventListener('submit', event => { event.preventDefault(); window.sqlExecutions++; });
@@ -21,7 +24,8 @@ anchor.addEventListener('click', () => window.editor.open({value:window.draft, f
 parent.showModal(); window.ready=true;
 </script>`;
 const server = createServer((request, response) => {
-  const source = request.url === '/editor.js' ? moduleSource : request.url === '/structure-comment-value.js' ? valueSource : null;
+  const source = request.url === '/editor.js' ? moduleSource : request.url === '/structure-comment-value.js' ? valueSource :
+    request.url === '/dialog-backdrop.js' ? backdropSource : null;
   response.writeHead(200, { 'content-type': source ? 'text/javascript' : 'text/html; charset=utf-8' });
   response.end(source || html);
 });

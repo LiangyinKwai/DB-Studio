@@ -705,10 +705,10 @@ body .structure-editor-form .structure-editor-footer { padding-top: 6px; }
 .structure-key-column-list button { min-height: 22px; }
 body .create-table-dialog .structure-editor-table { min-width: 1100px; }
 body .create-table-dialog .structure-editor-table :is(th, td):first-child { display: none; }
-body .create-table-dialog .structure-editor-table th:nth-child(2) { width: 134px; }
+body .create-table-dialog .structure-editor-table th:nth-child(2) { width: 136px; }
 body .create-table-dialog .structure-editor-table th:nth-child(3) { width: 400px; }
 body .create-table-dialog .structure-editor-table th:nth-child(7) { width: 236px; }
-body .create-table-dialog .structure-editor-table th:nth-child(8) { width: 150px; }
+body .create-table-dialog .structure-editor-table th:nth-child(8) { width: 148px; }
 body .create-table-dialog .structure-editor-table th:last-child { width: 48px; }
 body .create-table-dialog .structure-editor-table td { vertical-align: middle; }
 body .create-table-dialog .structure-editor-table td:last-child button { padding-inline: 4px; }

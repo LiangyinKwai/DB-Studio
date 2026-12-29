@@ -2,34 +2,19 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTabReadOnly } from '../playwright-import.mjs';
-import { chooseAppSelect } from '../app-select-driver.mjs';
+import { configureDockerModel } from './docker-model.mjs';
 
 // Opt-in accuracy smoke test. The model must already be installed. A model
 // answer is judged by field IDs, SQL semantics and actual copy results.
 export async function verifyDockerAi({ page, openTable, calls, query, run }) {
   const model = process.env.KEYBAY_DOCKER_MODEL;
-  assert.ok(model, 'Set KEYBAY_DOCKER_MODEL to an installed local Docker model');
   const shots = process.env.KEYBAY_AI_SCREENSHOTS;
   async function snap(name) {
     if (!shots) return;
     await mkdir(shots, { recursive: true });
     await page.screenshot({ path: resolve(shots, 'docker-' + name + '.png') });
   }
-  const settings = page.locator('.ai-settings');
-  await page.locator('#aiSettings').click();
-  await settings.locator('[data-enabled]').check();
-  await settings.locator('[data-preset="docker"]').click();
-  const installed = settings.locator('[data-installed]');
-  await page.waitForFunction(() => !document.querySelector('[data-refresh]').disabled);
-  const names = await installed.locator('option').evaluateAll(items => items.map(node => node.value));
-  assert.ok(names.includes(model), 'Model is not in Docker Desktop Model Runner');
-  if (await installed.inputValue() !== model) await chooseAppSelect(installed, model);
-  assert.equal(await settings.locator('[data-model]').inputValue(), model);
-  await settings.locator('[data-test]').click();
-  await settings.locator('[data-status][data-tone=success]').waitFor({ timeout: 70000 });
-  await snap('settings');
-  await settings.locator('[data-save]').click();
-  await settings.waitFor({ state: 'detached' });
+  await configureDockerModel(page, snap);
   await run("CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO products VALUES (1, '手工笔记本');");
   await page.locator('#refreshSchema').click();
   await page.locator('[data-object-id="products"]').waitFor({ state: 'attached' });

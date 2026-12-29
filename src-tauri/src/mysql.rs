@@ -151,18 +151,41 @@ fn json_value(value: &Value) -> JsonValue {
 }
 
 fn row_values(row: &Row) -> Vec<JsonValue> {
-    (0..row.len())
-        .map(|index| {
-            use mysql_async::consts::ColumnType;
-            match row.as_ref(index) {
-                Some(Value::Bytes(bytes)) if row.columns_ref()[index].column_type() == ColumnType::MYSQL_TYPE_BIT => {
-                    let bits = bytes.iter().fold(0u64, |value, byte| (value << 8) | *byte as u64); JsonValue::String(bits.to_string())
-                }
-                Some(Value::Bytes(bytes)) if row.columns_ref()[index].character_set() == 63 && matches!(row.columns_ref()[index].column_type(), ColumnType::MYSQL_TYPE_BLOB | ColumnType::MYSQL_TYPE_TINY_BLOB | ColumnType::MYSQL_TYPE_MEDIUM_BLOB | ColumnType::MYSQL_TYPE_LONG_BLOB | ColumnType::MYSQL_TYPE_STRING | ColumnType::MYSQL_TYPE_VAR_STRING | ColumnType::MYSQL_TYPE_VARCHAR | ColumnType::MYSQL_TYPE_GEOMETRY) => serde_json::json!({"$dbStudio": "mysql-binary", "hex": hex::encode(bytes)}),
-                Some(value) => json_value(value), None => JsonValue::Null,
-            }
-        })
-        .collect()
+    (0..row.len()).map(|index| cell_value(row, index, false)).collect()
+}
+
+// Bound work before conversion. A preview only needs the visible cells and
+// a BLOB length, so do not hex-encode large buffers or decode hidden columns.
+pub(crate) fn sample_row(row: &Row, columns: usize) -> Vec<JsonValue> {
+    (0..row.len().min(columns)).map(|index| cell_value(row, index, true)).collect()
+}
+
+fn cell_value(row: &Row, index: usize, preview: bool) -> JsonValue {
+    use mysql_async::consts::ColumnType::*;
+    let Some(value) = row.as_ref(index) else { return JsonValue::Null };
+    let Value::Bytes(bytes) = value else { return json_value(value) };
+    let column = &row.columns_ref()[index];
+    if column.column_type() == MYSQL_TYPE_BIT {
+        let bits = bytes.iter().fold(0u64, |n, byte| (n << 8) | *byte as u64);
+        return JsonValue::String(bits.to_string());
+    }
+    if column.character_set() == 63 && matches!(column.column_type(),
+        MYSQL_TYPE_BLOB | MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB
+        | MYSQL_TYPE_STRING | MYSQL_TYPE_VAR_STRING | MYSQL_TYPE_VARCHAR | MYSQL_TYPE_GEOMETRY)
+    {
+        return if preview {
+            JsonValue::String(format!("BLOB · {} B", bytes.len()))
+        } else {
+            serde_json::json!({"$dbStudio": "mysql-binary", "hex": hex::encode(bytes)})
+        };
+    }
+    const LIMIT: usize = 160;
+    if preview && bytes.len() > LIMIT {
+        // Include one full UTF-8 code point past the boundary before clipping.
+        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(LIMIT + 4)]);
+        return JsonValue::String(format!("{}…", &prefix[..prefix.floor_char_boundary(LIMIT)]));
+    }
+    json_value(value)
 }
 
 fn read_allowed(sql: &str) -> bool {
@@ -263,7 +286,7 @@ pub async fn execute_read_only_with_source(
         let statement = conn
             .prep(sql)
             .await
-            .map_err(|e| error("只读查询必须是单条语句", e))?;
+            .map_err(|e| error("SQL 预检查失败", e))?;
         conn.close(statement)
             .await
             .map_err(|e| error("清理查询预检查失败", e))?;
@@ -681,7 +704,14 @@ mod tests {
 pub async fn character_settings(pool: &Pool, database: Option<&str>, table: Option<&str>) -> Result<JsonValue, String> {
     let mut conn = pool.get_conn().await.map_err(|e| error("读取字符集失败", e))?;
     let sql_mode: String = conn.query_first("SELECT @@SESSION.sql_mode").await.map_err(|e| error("读取 MySQL SQL 模式失败", e))?.ok_or("MySQL 未返回 SQL_MODE")?;
-    let choices: Vec<(String, String, String)> = conn.query("SELECT CHARACTER_SET_NAME, COLLATION_NAME, IS_DEFAULT FROM information_schema.COLLATIONS ORDER BY CHARACTER_SET_NAME, COLLATION_NAME").await.map_err(|e| error("读取排序规则失败", e))?;
+    // MariaDB 11 also lists generic UCA collations with no associated
+    // character set or default flag. They are not selectable charset pairs.
+    let choices: Vec<(String, String, String)> = conn
+        .query("SELECT CHARACTER_SET_NAME, COLLATION_NAME, COALESCE(IS_DEFAULT, '') \
+                FROM information_schema.COLLATIONS WHERE CHARACTER_SET_NAME IS NOT NULL \
+                ORDER BY CHARACTER_SET_NAME, COLLATION_NAME")
+        .await
+        .map_err(|e| error("读取排序规则失败", e))?;
     let defaults: Option<(String, String)> = if let Some(database) = database {
         conn.exec_first("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?", (database,)).await.map_err(|e| error("读取数据库字符集失败", e))?
     } else { conn.query_first("SELECT @@character_set_server, @@collation_server").await.map_err(|e| error("读取服务器字符集失败", e))? };

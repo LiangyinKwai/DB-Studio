@@ -81,7 +81,8 @@ import { openDataImport } from "./data-import-ui.js";
 import { icon as aiIcon } from "./ai/dialog.js";
 import { openAiSettings } from "./ai/settings.js";
 import { openRepair } from "./ai/repair-ui.js";
-import { canRepair } from "./ai/repair.js";
+import { openMysqlPreview } from "./ai/mysql-preview.js";
+import { canRepair, mysqlRepairableFailure } from "./ai/repair.js";
 import { postgresIcon, redisIcon } from "./driver-icons.js";
 import { mysqlIcon } from "./mysql-icon.js";
 import { mysqlColumns, mysqlDdlTargets, mysqlSqlModeExpectation } from "./mysql-ddl.js";
@@ -3052,15 +3053,20 @@ function trimResultMemory(current) {
   }
 }
 
-function repairFailedSql(failure) {
+function previewIdentity(profile) {
+  return JSON.stringify([profile.driver, profile.provider, profile.host, profile.port,
+    profile.user, profile.database, profile.tls, profile.sqlitePath]);
+}
+
+async function repairFailedSql(failure) {
   const tab = activeTab(), captured = failure?.repair;
   if (!captured) return;
-  const { document: original, range, target, sql, offset, selected, readOnly, transactionScript, path } = captured;
+  const { document: original, range, target, sql, offset, selected, readOnly, transactionScript, dialect, identity } = captured;
   const { connectionId, database, schema } = target;
   const current = () => activeExecutionTab() === tab && tab.executionSummary?.failure === failure &&
     failure.repair === captured && !tab.running && !tab.browse && tab.connectionId === connectionId &&
     (tabDatabase(tab) || 'main') === database && tabSchema(tab) === schema && (tab.mode !== 'write') === readOnly &&
-    state.profiles.some(p => p.id === connectionId && p.driver === 'sqlite' && p.sqlitePath === path) &&
+    state.profiles.some(p => p.id === connectionId && previewIdentity(p) === identity) &&
     state.connectionStatuses[connectionId] === 'connected' && state.editor.state.doc.eq(original);
   const manual = () => state.transactionKeys.has(transactionKey(connectionId, database));
   const guard = () => {
@@ -3070,14 +3076,35 @@ function repairFailedSql(failure) {
   if (!current()) return showToast("原语句或连接已改变，请重新执行以获取最新诊断", "error");
   const { from, to } = range;
   const failedSql = original.sliceString(from, to);
+  const mysql = isMysqlProtocol(dialect);
+  const context = { dialect, database };
+  if (mysql) {
+    try {
+      const settings = await call("mysql_repair_context", { target: { connectionId, database } });
+      if (typeof settings.sqlMode !== 'string' || !isMysqlProtocol(settings.dialect)) throw Error("未返回 SQL 模式或方言");
+      context.sqlMode = settings.sqlMode;
+      context.dialect = settings.dialect;
+    } catch (error) {
+      return showToast(`无法核对 SQL 引号规则 · ${errorText(error)}`, "error");
+    }
+    if (!current() || document.querySelector('.ai-repair[open]')) return;
+  }
   openRepair({
-    ai, original: failedSql, failure, current, manual: manual(), batch: sql !== failedSql,
-    loadObjects: () => call("get_schema_objects", { connectionId, database, schemaName: "main" }),
-    preview: async (replacement, queryId) => {
+    ai, original: failedSql, failure, current, context, manual: manual(), batch: sql !== failedSql,
+    loadObjects: () => call("get_schema_objects", { connectionId, database, schemaName: mysql ? database : "main" }),
+    preview: async (replacement, queryId, objects) => {
       guard();
+      const patch = { from: from - offset, to: to - offset, sql: replacement };
+      if (mysql) return openMysqlPreview({
+        call, target: { connectionId, database }, guard, context, objects,
+        scopeSql: sql.slice(0, patch.from) + replacement + sql.slice(patch.to),
+        request: { task: 'repair', queryId, sql, patch: {
+          ...patch, number: failure.number, transactionScript, readOnly, sqlMode: context.sqlMode,
+        } },
+      });
       return call("preview_sqlite_repair", {
         request: { ...target, sql, queryId, readOnly, transactionScript, sqliteBatch: true, expectedTransaction: false },
-        patch: { from: from - offset, to: to - offset, sql: replacement },
+        patch,
       });
     },
     cancel: queryId => call("cancel_query", { queryId }).catch(() => {}),
@@ -3402,7 +3429,7 @@ function renderOutput() {
     if (button.dataset.exportFormat === "sql") button.title = transferTable ? "导出 INSERT 语句" : "请从数据表导出 SQL";
   });
   refs.dataImportButton.disabled = !tab.connectionId || !["postgres", "mysql", "sqlite"].includes(transferDriver) || Boolean(tab.running || tab.paging || tab.refreshing || cellWritePending(tab));
-  refs.dataImportButton.title = transferDriver === 'sqlite' && transferTable ? '智能导入 · 字段映射与副本预演' : '导入数据';
+  refs.dataImportButton.title = ['sqlite', 'mysql'].includes(transferDriver) && transferTable ? '智能导入 · 字段映射与副本预演' : '导入数据';
   refs.dataImportMenu.querySelectorAll('[data-import-format]').forEach(button => {
     button.disabled = button.dataset.importFormat !== "sql" && (!transferTable || tab.mode !== "write" || tab.result.transactionRolledBack || tab.result.transactionOutcomeUnknown);
   });
@@ -5328,7 +5355,8 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     showToast(tab.mode !== "write" ? "请先在标签菜单关闭只读模式" : "请先提交或回滚当前事务，再执行事务脚本", "error");
     return;
   }
-  const scriptDocument = (transactionScript || sqliteBatch) ? editorState.doc : null;
+  const mysqlQuery = profile.driver === 'mysql' && !tab.browse;
+  const scriptDocument = (transactionScript || sqliteBatch || mysqlQuery) ? editorState.doc : null;
   const scriptOffset = scriptDocument
     ? (selected ? selection.from + rawSelection.length - rawSelection.trimStart().length
       : rawSql.length - rawSql.trimStart().length)
@@ -5508,18 +5536,28 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
       tab.outputTab = "message";
       if (range && !cancelled) tab.failedStatement = { document: scriptDocument, range, keepSelection: Boolean(selected) };
     }
+    // Only single statements and explicit scripts with a confirmed rollback
+    // can be rehearsed. A failed autocommit batch may have a committed prefix.
+    const mysqlFailure = mysqlQuery && !txOpen && !unknown && !cancelled && mysqlRepairableFailure(
+      sqlText, errorText(error), { transactionScript, rollback: error?.rollback, count: executionInfo.count, readOnly: !writeMode },
+    );
+    if (mysqlFailure && !transactionScript) {
+      range = { from: scriptOffset, to: scriptOffset + sqlText.length };
+    }
     if (!cancelled && isSqlQueryTab(tab)) {
       tab.executionSummary = executionFailureSummary({
         sql: range ? scriptDocument.sliceString(range.from, range.to) : sqlText,
-        number: range ? error.statement.number : executionInfo.count === 1 ? 1 : null,
+        number: range ? error?.statement?.number ?? 1 : executionInfo.count === 1 ? 1 : null,
         error, elapsedMs, target: targetDescription, unknown,
         line: range ? scriptDocument.lineAt(range.from).number : null,
       });
-      if (sqliteBatch && range && !unknown && !/只读|事务控制|不允许|not authorized/i.test(errorText(error)) &&
-          state.editor.state.doc.eq(scriptDocument) && canRepair(scriptDocument.sliceString(range.from, range.to))) {
+      const dialect = profile.provider || profile.driver;
+      const sqliteFailure = sqliteBatch && !/只读|事务控制|不允许|not authorized/i.test(errorText(error));
+      if ((sqliteFailure || mysqlFailure) && range && !unknown &&
+          state.editor.state.doc.eq(scriptDocument) && canRepair(scriptDocument.sliceString(range.from, range.to), { dialect })) {
         tab.executionSummary.failure.repair = {
           document: scriptDocument, range, target: executionTarget, sql: sqlText, offset: scriptOffset,
-          selected: Boolean(selected), readOnly: !writeMode, transactionScript, path: profile.sqlitePath,
+          selected: Boolean(selected), readOnly: !writeMode, transactionScript, dialect, identity: previewIdentity(profile),
         };
       }
       if (!previousResult?.executed) tab.outputTab = "message";
@@ -6123,7 +6161,9 @@ function chooseTableImport(format) {
   if (format !== "sql" && (tab.mode !== "write" || !tab.browse || !["table", "partitioned_table"].includes(tab.browse.kind))) return;
   if (format !== "sql" && tab.result.transactionOutcomeUnknown) return showToast("写入结果未知，请先刷新并核对数据库", "error");
   if (resultGrid.getCellEditDraft(tab.result.rows)) return showToast("请先保存或取消当前表的单元格修改", "error");
-  importTarget = { tab, format, destination: cellDestination(tab), driver: driverForTab(tab) };
+  const profile = state.profiles.find(p => p.id === tab.connectionId);
+  if (!profile) return;
+  importTarget = { tab, format, destination: cellDestination(tab), driver: driverForTab(tab), identity: previewIdentity(profile) };
   refs.tableImportFile.value = "";
   refs.tableImportFile.accept = `.${format}`;
   refs.tableImportFile.click();
@@ -6134,7 +6174,10 @@ async function readTableImport() {
   importTarget = null;
   const { tab, format, driver, destination } = target;
   const guard = () => {
-    if (!state.tabs.includes(tab) || cellDestination(tab) !== destination) throw new Error("原表或连接已改变，请重新选择导入文件");
+    if (!state.tabs.includes(tab) || cellDestination(tab) !== destination ||
+        !state.profiles.some(p => p.id === tab.connectionId && previewIdentity(p) === target.identity)) {
+      throw new Error("原表或连接已改变，请重新选择导入文件");
+    }
     if (tab.mode !== "write" || tab.running || tab.paging || tab.refreshing || cellWritePending(tab)) throw new Error("当前表不可写或有操作正在执行");
     if (tab.result.transactionOutcomeUnknown) throw new Error("写入结果未知，请关闭导入窗口并刷新核对数据库后重试");
     if (driver === "sqlite" && !sqliteGridTable(tab)) throw new Error("SQLite 表结构已改变，请刷新后重新导入");
@@ -6156,9 +6199,15 @@ async function readTableImport() {
     const sqliteGuard = driver === "sqlite" ? sqliteTableGuard(tab.structure) : null;
     const connectionId = tab.connectionId, database = tabDatabase(tab), schema = tabSchema(tab);
     const txKey = transactionKey(connectionId, database);
-    const preview = sqliteGuard && !state.transactionKeys.has(txKey) ? async ({ sql, rowCount, rows, queryId }) => {
+    const mysql = driver === 'mysql';
+    const canPreview = (sqliteGuard || mysql) && !state.transactionKeys.has(txKey);
+    const preview = canPreview ? async ({ sql, rowCount, rows, queryId, locate }) => {
       guard();
       if (state.transactionKeys.has(txKey)) throw new Error("请在手动事务结束后重新试导入");
+      if (mysql) return openMysqlPreview({
+        call, target: { connectionId, database }, guard,
+        request: { task: locate ? 'inspect' : 'import', table: tab.browse.name, queryId, sql, rowCount },
+      });
       try {
         return await call("preview_sqlite_import", { rows, request: {
           connectionId, database, schema, sql, queryId: queryId || makeId("import-preview"),
@@ -6168,21 +6217,28 @@ async function readTableImport() {
     } : null;
     openDataImport({ file, format, table: { ...tab.browse, definition: tab.structure?.definition, columns: tab.browse.columns.map(column => ({ ...column })) }, driver,
       targetLabel: `${queryTargetDescription(tab)} / ${tab.browse.name}`,
-      ai: sqliteGuard ? ai : null, onPreview: preview,
+      ai: canPreview ? ai : null, onPreview: preview,
+      onDiscard: id => call("discard_mysql_preview", { id }).catch(() => {}),
       cancelPreview: queryId => call("cancel_query", { queryId }).catch(() => {}),
       saveIssues: contents => call("save_text_file", { fileName: "import-issues.json", contents }),
-      onApply: async ({ sql, rowCount }) => {
+      onApply: async ({ sql, rowCount, ticket }) => {
         guard();
         const txOpen = state.transactionKeys.has(txKey);
         const capturedResult = tab.result;
         tab.importing = true; tab.cellBatchSaving = {};
         renderTabs();
         try {
+          if (mysql && ticket) {
+            if (txOpen) throw Error("事务状态已改变，请重新试导入");
+            const confirmation = { ticket, sql, table: tab.browse.name, rowCount };
+            const result = await call("apply_mysql_import", { target: { connectionId, database }, confirmation });
+            return { rowCount: result.row_count, txOpen: false };
+          }
           const result = await call("execute_mutation", { request: { connectionId, database, schema, sql, queryId: makeId("data-import"), readOnly: false,
             ...(sqliteGuard ? { ...sqliteGuard, sqliteBatch: true, expectedTransaction: txOpen, expectedSqliteChanges: rowCount } : {}),
           } });
           // Avoid persisting the whole source file in local SQL history.
-          if (!sqliteGuard) recordHistory(sql, { connectionId, database, schema });
+          if (!sqliteGuard && !mysql) recordHistory(sql, { connectionId, database, schema });
           if (txOpen) tab.result.cellEditsInTransaction = true;
           return { rowCount: sqliteGuard ? rowCount : result.row_count ?? rowCount, txOpen };
         } catch (error) {
@@ -8628,7 +8684,7 @@ const commandPalette = createCommandPalette({
     { id: "search-objects", title: "快速打开对象", description: "搜索已加载的表、字段和 Redis key；Shift+Enter 看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
     { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: shortcut('⌘ J'), group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
     { id: 'pending-work', title: '查看待处理修改', description: '查找未保存的表和未提交的事务', group: '常用操作', run: () => attentionPalette.open() },
-    ...(driverForTab(activeTab()) === "sqlite" ? [
+    ...(["sqlite", "mysql"].includes(driverForTab(activeTab())) ? [
       { id: "ai-repair", title: "AI 修复 SQL", description: "核对当前失败语句并在副本预演", group: "当前查询", disabled: !activeTab()?.executionSummary?.failure?.repair,
         run: () => repairFailedSql(activeTab()?.executionSummary?.failure) },
       { id: "ai-import", title: "智能导入数据", keywords: "AI Excel CSV JSON TXT XLSX", description: "在可写数据表中导入文件、核对字段并预演", group: "当前查询",

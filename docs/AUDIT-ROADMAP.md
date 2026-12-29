@@ -6,7 +6,7 @@
 
 - SQLite 手动事务按连接共享，断开时回滚。网格按主键和实际存储类型定位，写入时在保存点内检查影响行数。Rust 临时文件测试覆盖提交失败、取消和回滚，`scripts/verify-sqlite-workspace.mjs` 验证跨标签读取、复合主键、冲突处理和文件切换。
 - SQLite 的建表、改列和索引修改会在保存点内执行。导入会校验目标表定义和实际写入行数，试导入使用内存副本。`scripts/verify-sqlite-tools.mjs` 将浏览器请求通过私有管道传给仅测试时编译的 Rust 进程。可单独传入 `structure`、`transfer` 或 `batch`。
-- [SQLite 智能导入与 SQL 修复](AI-CHANGE-PREVIEW.md) 已支持自定义模型、发送前核对和内存副本预演。`scripts/verify-sqlite-tools.mjs ai` 覆盖本机测试接口，`docker-ai` 可单独验证真实模型。
+- [智能导入与 SQL 修复](AI-CHANGE-PREVIEW.md) 支持自定义模型和发送前核对。SQLite 使用内存副本，MySQL 和 MariaDB 使用本机断网的临时 Docker 实例。`scripts/verify-sqlite-tools.mjs ai` 与 `sh scripts/verify-mysql-preview.sh all` 覆盖数据库与界面，两者还支持传入 `docker-ai` 单独验证真实模型。
 - `scripts/verify-mysql.sh` 在本机临时 Docker 容器运行 MySQL 8.4 真库测试，覆盖目录、DDL、事务、存储过程多结果集和只读限制。
 - MariaDB 使用现有 MySQL 协议驱动。`scripts/verify-mariadb.sh` 在临时容器内验证基本读写。后续应扩展到更多服务端版本、TLS、存储过程和 DDL 往返测试。
 - 连接配置按进程串行修改，在同一目录写入临时文件并同步后原子替换。持久化文件与系统钥匙串仍是独立操作。

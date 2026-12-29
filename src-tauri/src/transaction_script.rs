@@ -183,3 +183,26 @@ pub(crate) fn empty_response(query_id: &str) -> crate::QueryResponse {
         statement_summaries: vec![],
     }
 }
+
+// A misspelled SELECT should be fixable without treating every unsupported
+// operation (e.g. a failed ALTER or PRAGMA) as an ordinary read query.
+pub(crate) fn query_keyword(original: &str) -> bool {
+    if matches!(original, "SELECT" | "VALUES" | "WITH") {
+        return true;
+    }
+    let a = original.as_bytes();
+    let b = b"SELECT";
+    let i = a.iter().zip(b).take_while(|(l, r)| l == r).count();
+    match a.len() {
+        5 => a[i..] == b[i + 1..],
+        6 => {
+            a[i + 1..] == b[i + 1..]
+                || (i + 1 < a.len()
+                    && a[i] == b[i + 1]
+                    && a[i + 1] == b[i]
+                    && a[i + 2..] == b[i + 2..])
+        }
+        7 => a[i + 1..] == b[i..],
+        _ => false,
+    }
+}

@@ -7,7 +7,7 @@ fn routine(sql: &str, no_backslash: bool) -> bool {
         && words.iter().take(12).any(|word| matches!(word.as_str(), "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT"))
 }
 
-fn words_mode(sql: &str, no_backslash: bool) -> Vec<String> {
+pub(crate) fn words_mode(sql: &str, no_backslash: bool) -> Vec<String> {
     let bytes = sql.as_bytes();
     let mut result = Vec::new(); let mut index = 0;
     while index < bytes.len() {
@@ -114,6 +114,10 @@ fn split_statements(sql: &str, no_backslash: bool, allow_routine_body: bool, tra
     if !words_mode(&buffer, no_backslash).is_empty() { result.push(sql[statement_start..].trim()); }
     if result.is_empty() { return Err("SQL 不能为空".into()); }
     Ok(result)
+}
+
+pub(crate) fn preview_statements(sql: &str, no_backslash: bool) -> Result<Vec<&str>, String> {
+    split_statements(sql, no_backslash, false, true)
 }
 
 pub fn validate_single(sql: &str, no_backslash: bool) -> Result<Vec<String>, String> {

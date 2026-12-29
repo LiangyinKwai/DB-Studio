@@ -48,29 +48,6 @@ fn keyword(sql: &str) -> String {
     sql[..sql.bytes().take_while(u8::is_ascii_alphabetic).count()].to_ascii_uppercase()
 }
 
-// A misspelled SELECT should be fixable without treating every unsupported
-// operation (e.g. a failed ALTER or PRAGMA) as an ordinary read query.
-fn query_keyword(original: &str) -> bool {
-    if matches!(original, "SELECT" | "VALUES" | "WITH") {
-        return true;
-    }
-    let a = original.as_bytes();
-    let b = b"SELECT";
-    let i = a.iter().zip(b).take_while(|(l, r)| l == r).count();
-    match a.len() {
-        5 => a[i..] == b[i + 1..],
-        6 => {
-            a[i + 1..] == b[i + 1..]
-                || (i + 1 < a.len()
-                    && a[i] == b[i + 1]
-                    && a[i + 1] == b[i]
-                    && a[i + 2..] == b[i + 2..])
-        }
-        7 => a[i + 1..] == b[i..],
-        _ => false,
-    }
-}
-
 fn utf8_offset(sql: &str, offset: usize) -> Result<usize> {
     let mut units = 0;
     for (pos, ch) in sql.char_indices() {
@@ -126,7 +103,7 @@ impl Guard {
         let valid = match self.operation.as_str() {
             "INSERT" | "UPDATE" | "DELETE" => self.operation == kind && !read_only,
             word => {
-                query_keyword(word)
+                crate::transaction_script::query_keyword(word)
                     && matches!(kind.as_str(), "SELECT" | "WITH" | "VALUES")
                     && read_only
             }

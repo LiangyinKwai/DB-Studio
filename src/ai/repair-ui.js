@@ -1,19 +1,22 @@
+import { replicaSummary } from './mysql-preview.js';
 import { renderDiff } from './diff.js';
 import { element, icon, message, modal, renderTable, requestId, status } from './dialog.js';
-import { localRepair, normalizePatch, redactSql, validatePatch } from './repair.js';
+import { localRepair, mysqlFailureHint, normalizePatch, redactSql, validatePatch } from './repair.js';
 import { requestSuggestion } from './request.js';
 
 function renderReport(node, result) {
   const headline = element('strong', '副本预演通过');
   headline.prepend(icon('CircleCheck', 17));
   const meta = element('div', null, 'kb-row');
-  meta.append(headline, element('span', `${Number(result.elapsedMs).toFixed(1)} ms · 原库未修改`));
+  const duration = result.replica ? `${(result.elapsedMs / 1000).toFixed(1)} s` : `${Number(result.elapsedMs).toFixed(1)} ms`;
+  meta.append(headline, element('span', `${duration} · 原库未修改`));
   const items = element('div', null, 'kb-metrics');
-  const extra = Math.max(0, result.total - result.direct);
+  const extra = Math.max(0, (result.total ?? result.direct) - result.direct);
   const metrics = [
     ['预演语句', result.statements],
     [result.columns.length ? '修复语句返回' : '修复语句影响', `${result.columns.length ? result.returned : result.changed}${result.truncated ? '+' : ''} 行`],
-    ['整批直接写入', `${result.direct} 行`], ['额外行变动', `${extra} 次`],
+    [result.replica ? '写入行数' : '整批直接写入', `${result.direct} 行`],
+    result.replica ? ['复制的表', `${result.replica.tables} 张`] : ['额外行变动', `${extra} 次`],
   ];
   for (const [label, value] of metrics) {
     const item = element('div');
@@ -21,6 +24,11 @@ function renderReport(node, result) {
     items.append(item);
   }
   node.replaceChildren(meta, items);
+  if (result.replica) {
+    const info = element('div', replicaSummary(result.replica), 'kb-replica-note');
+    info.prepend(icon('Container'));
+    node.append(info);
+  }
   if (result.rolledBack) node.append(element('div', '脚本以 ROLLBACK 结束，以上为回滚前的行变动。'));
   if (result.schemaChanged) node.append(element('div', '整批执行还会改变数据库结构，请核对其余语句。'));
   if (result.columns.length && result.rows.length) {
@@ -35,7 +43,9 @@ function renderReport(node, result) {
   node.hidden = false;
 }
 
-export function openRepair({ ai, original, failure, current, loadObjects, preview, cancel, apply, manual, batch }) {
+export function openRepair({ ai, original, failure, current, loadObjects, preview, cancel, apply, manual, batch, context = { dialect: 'sqlite' } }) {
+  const docker = context.dialect !== 'sqlite';
+  const engine = context.dialect === 'mariadb' ? 'MariaDB' : 'MySQL';
   const { dialog, find, show } = modal({
     className: 'ai-repair', title: 'SQL 修复', symbol: 'WandSparkles',
     subtitle: `${failure.target} · 第 ${failure.number} 条 · 第 ${failure.line} 行`,
@@ -64,7 +74,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
       <section class="kb-report" data-report hidden role="status"></section>
       <div class="kb-status" role="status" data-status hidden></div>`,
     actions: `<button type="button" class="secondary-btn" data-preview disabled><i data-kb-icon="FlaskConical"></i>副本预演</button>
-      <span class="kb-footnote">预演通过后可写回。运行仍需手动确认。</span><span class="kb-spacer"></span>
+      <span class="kb-footnote">写回只修改草稿，SQL 需手动运行。</span><span class="kb-spacer"></span>
       <button type="button" class="secondary-btn" data-close>取消</button>
       <button type="button" class="primary-btn" data-accept disabled>写回编辑器</button>`,
   });
@@ -72,9 +82,19 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
   const edit = find('[data-edit]'), reset = find('[data-reset]'), reason = find('[data-reason]');
   const suggest = find('[data-suggest]'), run = find('[data-preview]'), accept = find('[data-accept]');
   const feedback = find('[data-status]'), report = find('[data-report]');
-  status(find('[data-diagnostic]'), failure.message, 'error');
+  const diagnostic = find('[data-diagnostic]');
+  const hint = docker && mysqlFailureHint(failure.message);
+  status(diagnostic, hint || failure.message, 'error');
+  if (hint) {
+    const details = element('details', null, 'kb-diagnostic');
+    const summary = element('summary');
+    summary.append(element('span', hint), element('span', '原始错误'));
+    details.append(summary, element('div', failure.message, 'selectable-text'));
+    diagnostic.lastElementChild.replaceWith(details);
+  }
   find('[data-scope]').textContent = manual
     ? '存在未提交的事务。请先提交或回滚，再从原报错处重新打开修复。'
+    : docker ? `在本机 Docker 的 ${engine} 隔离副本预演${batch ? '完整事务脚本' : '当前语句'}。请先核对复制范围。预演期间只读源库。`
     : `仅在 SQLite 内存副本中预演${batch ? '原执行范围内的整批 SQL' : '当前语句'}。副本上限 32 MiB，预演通过仍需核对结果是否符合预期。`;
   draft.value = original;
   before.textContent = original;
@@ -94,7 +114,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     after.hidden = editing;
     edit.textContent = editing ? '查看差异' : '编辑草稿';
     find('[data-label]').textContent = editing ? '修复草稿' : '修复后';
-    find('[data-plain]').hidden = editing || renderDiff(before, after, original, text());
+    find('[data-plain]').hidden = editing || renderDiff(before, after, original, text(), context.dialect);
     if (editing) before.textContent = original;
   }
   for (const source of [before, after]) {
@@ -105,6 +125,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
       if (range > 0) other.scrollTop = source.scrollTop / range * (other.scrollHeight - other.clientHeight);
     });
   }
+  if (docker) run.replaceChildren(icon('Container'), 'Docker 预演');
   run.title = '在副本中验证当前草稿（Ctrl 或 ⌘ + Enter）';
   dialog.addEventListener('keydown', event => {
     if (!event.isComposing && !event.repeat && (event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -149,7 +170,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
   const catalog = loadObjects().then(items => {
     if (!valid()) return;
     objects = items;
-    local = localRepair(original, failure.message, objects);
+    local = localRepair(original, failure.message, objects, context);
     if (!touched && local) propose(local);
   }).catch(() => {
     if (valid()) status(feedback, '表结构暂时不可用，可继续编辑或仅发送脱敏语句', 'warning');
@@ -157,7 +178,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
   suggest.addEventListener('click', async () => {
     touched = true;
     try {
-      const redacted = redactSql(original, failure.message);
+      const redacted = redactSql(original, failure.message, context);
       suggest.disabled = true;
       await catalog;
       if (!valid()) return;
@@ -187,14 +208,23 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     const sql = text();
     if (!valid() || manual) return;
     try {
-      validatePatch(original, sql);
+      validatePatch(original, sql, false, undefined, context);
       reviewed = null; report.hidden = true;
       setEdit(false);
       job = requestId();
       sync();
       run.textContent = '停止预演';
-      status(feedback, '正在创建独立副本并执行 SQL…', 'pending');
-      const result = await preview(sql, job);
+      status(feedback, docker ? '正在核对 Docker 隔离预演范围…' : '正在创建独立副本并执行 SQL…', 'pending');
+      if (docker) await catalog;
+      if (!valid() || stopping) {
+        status(feedback, stopping ? '已停止预演，草稿已保留。' : '原语句或连接已改变，请重新打开修复窗口。', 'warning');
+        return;
+      }
+      const result = await preview(sql, job, objects);
+      if (!result) {
+        status(feedback, '已取消预演，草稿已保留。');
+        return;
+      }
       if (!valid() || sql !== text()) return;
       if (stopping) throw Error('已停止预演');
       if (result.number !== failure.number) throw Error('语句位置已改变，请重新执行原脚本');
@@ -209,7 +239,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     } finally {
       job = null;
       stopping = false;
-      run.replaceChildren(icon('FlaskConical'), reviewed ? '重新预演' : '副本预演');
+      run.replaceChildren(icon(docker ? 'Container' : 'FlaskConical'), reviewed ? '重新预演' : docker ? 'Docker 预演' : '副本预演');
       sync();
     }
   });
