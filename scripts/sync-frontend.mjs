@@ -21,12 +21,12 @@ for (const stylesheet of readdirSync(resolve(root, 'src')).filter(name => name.e
 }
 
 await build({
-  entryPoints: [resolve(root, 'src', 'main.js')],
+  entryPoints: ['main.js', 'import-worker.js', 'sql-format-worker.js'].map(file => resolve(root, 'src', file)),
   bundle: true,
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
-  // Preserve dynamic imports so the XLSX runtime is loaded only when needed.
+  // Defer the formatter, XLSX runtime and review dialogs until requested.
   // All chunks remain local assets embedded by Tauri's frontendDist.
   outdir: resolve(dist, 'src'),
   splitting: true,

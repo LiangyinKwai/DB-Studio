@@ -42,7 +42,7 @@ for engine in ${KEYBAY_TEST_ENGINES:-mysql mariadb}; do
           mysql_preview::tests::live_preview -- --ignored --exact --nocapture
     fi
     if [ "$task" != native ]; then
-        node scripts/verify-mysql-ai.mjs "$task"
+        node scripts/verify-docker-ai.mjs "$task"
     fi
     if [ "$engine" = mysql ] && { [ "$task" = native ] || [ "$task" = all ]; }; then
         # Exercise an account which can read and insert, but cannot see the

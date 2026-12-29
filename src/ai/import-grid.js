@@ -1,11 +1,12 @@
+import { createSelectCatalog } from '../app-select.js';
 import { button, element, icon, message, status } from './dialog.js';
-import { localMappings, mappingInput, mappingRisk, profileColumns, reviewMappings, typeLabel } from './import.js';
+import { localMappings, mappingInput, mappingRisk, profileColumn, profileColumns, reviewMappings, typeLabel } from './import.js';
 import { requestSuggestion } from './request.js';
 
 // One editor owns one exact sheet and delimiter. The parent replaces it on
 // reload, so a delayed suggestion can never migrate to the next sheet.
-export function createMappingEditor({ host, data, fields, smart, ai, current, changed, pendingChanged }) {
-  const profiles = profileColumns(data);
+export function createMappingEditor({ host, data, driver, fields, smart, ai, current, changed, pendingChanged, previewColumn }) {
+  const profiles = profileColumns(data, driver);
   const manual = new Set(), accepted = new Map(), offered = new Map();
   let mapping = [], origin = '', page = 0, revision = 0;
   const pageSize = 32;
@@ -38,29 +39,30 @@ export function createMappingEditor({ host, data, fields, smart, ai, current, ch
   search.hidden = profiles.length <= 8;
   const eligible = fields.map((field, id) => ({ ...field, id })).filter(field => !field.generated);
   const byName = new Map(eligible.map(field => [field.name, field]));
-  const choices = document.createDocumentFragment();
-  choices.append(new Option('跳过此列', ''));
-  for (const field of eligible) {
+  const attachChoices = createSelectCatalog(eligible.map(field => {
     const qualifier = field.identity ? ' · 自增' : field.primaryKey ? ' · 主键' : '';
-    choices.append(new Option(`${field.name}${qualifier}`, field.name));
-  }
+    return [field.name, field.name + qualifier];
+  }));
   function buildRow(profile) {
     const { name, id, kind, sample } = profile;
     const line = element('div', null, 'kb-map-line');
     line.dataset.row = String(id);
     const source = element('div', null, 'kb-source');
     const fieldName = element('strong', name, 'kb-ellipsis');
-    fieldName.title = name;
+    const link = button('', null, () => previewColumn(id), 'kb-link kb-preview-field');
+    link.title = `在数据预览中查看「${name}」`;
+    link.setAttribute('aria-label', link.title);
+    link.append(fieldName, icon('Eye', 13));
     const type = element('small', typeLabel[kind]);
-    source.append(fieldName, type);
+    source.append(link, type);
     const example = element('span', sample || '无非空样例', 'kb-ellipsis kb-sample selectable-text');
     example.title = example.textContent;
     const target = element('div', null, 'kb-map-field');
     const select = element('select');
     select.setAttribute('aria-label', `目标字段 ${name}`);
     select.dataset.sourceColumn = String(id);
-    select.append(choices.cloneNode(true));
-    select.value = mapping[id];
+    select.add(new Option('跳过此列', ''));
+    attachChoices(select, mapping[id]);
     select.addEventListener('change', () => {
       mapping[id] = select.value;
       accepted.delete(id);
@@ -100,8 +102,11 @@ export function createMappingEditor({ host, data, fields, smart, ai, current, ch
     if (select.options[0].text !== skip) select.options[0].text = skip;
     if (select.value !== mapping[id]) select.value = mapping[id];
     const type = line.querySelector('.kb-field-type');
-    type.textContent = target?.dataType || '';
-    type.title = type.textContent;
+    type.title = target?.dataType || '';
+    type.textContent = type.title.replace(/^character varying\b/i, 'varchar')
+      .replace(/^timestamp with time zone\b/i, 'timestamptz')
+      .replace(/^timestamp without time zone\b/i, 'timestamp')
+      .replace(/^double precision\b/i, 'float8');
     const cell = line.querySelector('.kb-review');
     cell.replaceChildren();
     const acceptedItem = accepted.get(id);
@@ -176,8 +181,10 @@ export function createMappingEditor({ host, data, fields, smart, ai, current, ch
   }
   find('[data-locate]').addEventListener('click', locateNext);
   function take(items) {
+    const occupied = new Set(mapping);
     for (const item of items) {
-      if (mapping[item.source] || mapping.includes(item.name)) continue;
+      if (mapping[item.source] || occupied.has(item.name)) continue;
+      occupied.add(item.name);
       mapping[item.source] = item.name;
       accepted.set(item.source, { ...item, origin });
       offered.delete(item.source);
@@ -219,5 +226,46 @@ export function createMappingEditor({ host, data, fields, smart, ai, current, ch
   suggest.addEventListener('click', () => void getSuggestions(true));
   local.addEventListener('click', () => void getSuggestions(false));
   search.addEventListener('input', () => { page = 0; drawPage(); });
-  return { start(initial) { mapping = [...initial]; drawPage(); changed([...mapping], 0, 0); }, profiles };
+  function locateField(index) {
+    const match = () => lines.querySelector(`[data-row="${index}"]`);
+    if (!match()) {
+      search.value = '';
+      page = Math.floor(index / pageSize);
+      drawPage();
+    }
+    const row = match();
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    // App selectors are upgraded by the shared MutationObserver.
+    requestAnimationFrame(() => {
+      if (current() && row.isConnected) (row.querySelector('.app-select-trigger') || row.querySelector('select')).focus({ preventScroll: true });
+    });
+  }
+  function refreshColumn(id) {
+    const profile = profiles[id] = profileColumn(data, id, driver);
+    const offer = offered.get(id);
+    if (offer) offer.risk = mappingRisk(profile, fields[offer.target]);
+    const line = lines.querySelector(`[data-row="${id}"]`);
+    if (line) {
+      line.querySelector('.kb-source small').textContent = typeLabel[profile.kind];
+      const sample = line.querySelector('.kb-sample');
+      sample.title = sample.textContent = profile.sample || '无非空样例';
+    }
+    revision++;
+    update(false);
+  }
+  function replaceRows(next) {
+    // The same columns and mapping survive a split. Samples and inferred
+    // types must describe only the rows still eligible for this batch.
+    data = next;
+    revision++;
+    offered.clear();
+    status(info, '');
+    profiles.splice(0, profiles.length, ...profileColumns(data, driver));
+    drawPage();
+    changed([...mapping], accepted.size, 0);
+  }
+  return { start(initial) { mapping = [...initial]; drawPage(); changed([...mapping], 0, 0); },
+    profiles, locateField, refreshColumn, replaceRows };
+
 }

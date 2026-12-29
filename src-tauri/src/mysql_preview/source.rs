@@ -5,9 +5,7 @@ use mysql_async::{prelude::Queryable, Conn, Pool, Row, Value};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeSet;
 
-pub(super) const MAX_TABLES: usize = 12;
-pub(super) const MAX_ROWS: usize = 20_000;
-pub(super) const MAX_BYTES: usize = 32 * 1024 * 1024;
+use crate::preview::{MAX_BYTES, MAX_ROWS, MAX_TABLES};
 
 pub(super) fn db_error(e: mysql_async::Error) -> String {
     match e {
@@ -257,8 +255,8 @@ pub(super) struct Schema {
     pub tables: Vec<Table>,
     pub write_block: Option<&'static str>,
 }
-pub(super) struct Plan {
-    pub schema: Schema,
+pub(crate) struct Plan {
+    pub(super) schema: Schema,
     pub roots: Vec<String>,
     pub digest: String,
     estimates: Vec<u64>,
@@ -434,7 +432,7 @@ impl Plan {
         Ok(())
     }
 
-    pub async fn snapshot(&self, pool: &Pool, job: &Job) -> Result<Snapshot> {
+    pub(super) async fn snapshot(&self, pool: &Pool, job: &Job) -> Result<Snapshot> {
         let mut conn = pool.get_conn().await.map_err(db_error)?;
         conn.query_drop("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .await
@@ -483,7 +481,7 @@ impl Plan {
 
     /// The privileged account only constructs the isolated schema. The
     /// statement under review runs on a new, DML-only connection.
-    pub async fn restore(
+    pub(super) async fn restore(
         &self,
         instance: &mut Instance,
         snap: Snapshot,

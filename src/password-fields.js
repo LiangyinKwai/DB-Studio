@@ -22,7 +22,9 @@ export function initPasswordFields(root = document) {
     const render = (visible) => {
       const start = input.selectionStart, end = input.selectionEnd, direction = input.selectionDirection;
       input.type = visible ? 'text' : 'password';
-      if (start !== null) input.setSelectionRange(start, end, direction);
+      // On WebKit setSelectionRange also focuses an inactive input. If the
+      // toggle loses keyboard focus, the next Enter may submit its form.
+      if (document.activeElement === input && start !== null) input.setSelectionRange(start, end, direction);
       const label = visible ? '隐藏密码' : '显示密码';
       button.title = label;
       button.setAttribute('aria-label', label);

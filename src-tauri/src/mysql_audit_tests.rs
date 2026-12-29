@@ -10,7 +10,7 @@ fn audit_connection() -> (String, mysql_async::Pool) {
         host: std::env::var("DB_STUDIO_MYSQL_AUDIT_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
         port: std::env::var("DB_STUDIO_MYSQL_AUDIT_PORT").unwrap_or_else(|_| "3306".into()).parse().unwrap(),
         database: database.clone(), user: std::env::var("DB_STUDIO_MYSQL_AUDIT_USER").unwrap_or_else(|_| "root".into()),
-        ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, sqlite_path: None };
+        ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, postgres_ca_cert_path: None, sqlite_path: None };
     (database, mysql::connect(&profile, &password).expect("audit connection"))
 }
 

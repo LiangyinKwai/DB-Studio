@@ -2,6 +2,7 @@
 //! native parser must consume the replacement as exactly one statement.
 //! Earlier DDL, later failures and deferred checks all matter to the result.
 use super::*;
+use crate::preview::sample::{self, SampleInfo, SAMPLE_COLUMNS, SAMPLE_ROWS};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,32 @@ pub struct RepairPreview {
     pub rolled_back: bool,
     pub schema_changed: bool,
     pub elapsed_ms: f64,
+    pub sqlite_stats: StatementStats,
+    pub(crate) sample: SampleInfo,
+}
+
+// Capture counters on the existing prepared statement before dropping it.
+// This never executes the repair twice, including UPDATE ... RETURNING.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementStats {
+    pub fullscan_steps: Option<u32>,
+    pub sorts: Option<u32>,
+    pub auto_index_rows: Option<u32>,
+    pub vm_steps: Option<u32>,
+}
+
+impl StatementStats {
+    fn read(stmt: &rusqlite::Statement<'_>) -> Self {
+        use rusqlite::StatementStatus::*;
+        let count = |kind| u32::try_from(stmt.get_status(kind)).ok();
+        Self {
+            fullscan_steps: count(FullscanStep),
+            sorts: count(Sort),
+            auto_index_rows: count(AutoIndex),
+            vm_steps: count(VmStep),
+        }
+    }
 }
 
 pub(super) struct Guard {
@@ -36,6 +63,8 @@ pub(super) struct Guard {
 }
 
 struct Sample {
+    info: SampleInfo,
+    sqlite_stats: StatementStats,
     number: usize,
     changed: u64,
     returned: usize,
@@ -114,34 +143,40 @@ impl Guard {
         Ok(true)
     }
 
-    pub(super) fn capture(&mut self, number: usize, result: &QueryResponse, changed: u64) {
-        let clip = |s: &str| {
-            if s.len() > 160 {
-                format!("{}…", &s[..s.floor_char_boundary(160)])
-            } else {
-                s.to_owned()
-            }
-        };
-        let columns = result.columns.iter().take(8).map(|s| clip(s)).collect();
+    pub(super) fn capture(
+        &mut self,
+        number: usize,
+        result: &QueryResponse,
+        changed: u64,
+        stmt: &rusqlite::Statement<'_>,
+    ) {
+        let mut info = SampleInfo::new(result.columns.len());
+        let columns = result
+            .columns
+            .iter()
+            .take(SAMPLE_COLUMNS)
+            .map(|s| info.text(s))
+            .collect();
         let rows = result
             .rows
             .iter()
-            .take(5)
+            .take(SAMPLE_ROWS)
             .map(|row| {
                 row.iter()
-                    .take(8)
+                    .take(SAMPLE_COLUMNS)
                     .map(|cell| match cell {
-                        Value::String(s) => Value::String(clip(s)),
-                        Value::Object(_) => Value::String(format!(
-                            "BLOB · {} B",
-                            cell["hex"].as_str().map_or(0, |s| s.len() / 2)
-                        )),
+                        Value::String(s) => Value::String(info.text(s)),
+                        Value::Object(_) => {
+                            sample::binary(cell["hex"].as_str().map_or(0, |s| s.len() / 2))
+                        }
                         _ => cell.clone(),
                     })
                     .collect()
             })
             .collect();
         self.sample = Some(Sample {
+            info,
+            sqlite_stats: StatementStats::read(stmt),
             number,
             changed,
             returned: result.rows.len(),
@@ -233,6 +268,8 @@ fn rehearse(
         Ok(RepairPreview {
             statements: response.statement_summaries.len(),
             number: sample.number,
+            sqlite_stats: sample.sqlite_stats,
+            sample: sample.info,
             direct,
             total: db.total_changes() - before,
             changed: sample.changed,

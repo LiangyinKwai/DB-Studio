@@ -12,11 +12,12 @@ function int64(text) {
 }
 
 function blob(hex) {
-  if (typeof hex !== 'string' || !/^(?:[a-f\d]{2})*$/i.test(hex)) throw new Error('二进制字段需要 0x 开头的偶数位十六进制文本');
+  if (typeof hex !== 'string' || hex.length % 2 || /[^a-f\d]/i.test(hex)) throw new Error('二进制字段需要 0x 开头的偶数位十六进制文本');
   return `X'${hex}'`;
 }
 
 function textLiteral(value) {
+  if (/\p{Cs}/u.test(value)) throw new Error('单元格包含无效 Unicode 字符');
   if (value.includes('\0')) throw new Error('SQLite 文本不能包含空字符');
   return `'${value.replaceAll("'", "''")}'`;
 }

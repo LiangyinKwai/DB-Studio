@@ -270,7 +270,7 @@ pub(super) fn run(
         let (result, affected) = collect_statement(db, &mut stmt, request, job, read_only)?;
         if let Mode::Repair { guard, .. } = &mut mode {
             if repaired {
-                guard.capture(position.number, &result, affected);
+                guard.capture(position.number, &result, affected, &stmt);
             }
         }
         changes = changes.checked_add(affected).ok_or("SQLite 写入行数溢出")?;

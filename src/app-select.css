@@ -10,6 +10,14 @@ body .app-select-panel::backdrop { background: transparent; }
 body .app-select-search { width: 100%; flex: none; height: 30px; min-height: 30px; padding: 5px 9px; border: 1px solid var(--app-border); border-radius: 5px; color: var(--app-text); background: var(--app-panel); font: inherit; }
 body .app-select-search:focus { outline: none; border-color: var(--accent-focus); }
 .app-select-options { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.app-select-block {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--option-count) * 32px);
+}
+/* Resolve wrapping before measuring a keyboard jump. When a selected
+   row is flush with the top, the preceding block enters view as well. */
+.app-select-block:has(.active),
+.app-select-block:has(+ .app-select-block .active) { content-visibility: visible; }
 .app-select-option { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 8px; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; }
 .app-select-option > span:last-child { min-width: 0; }
 .app-select-option.active, .app-select-option:hover { background: var(--hover-bg); }

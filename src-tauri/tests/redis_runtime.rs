@@ -315,6 +315,9 @@ async fn redis_runtime_contract() {
         assert_eq!(get_value(&mut connection, &source).await.unwrap().raw, get_value(&mut connection, &destination).await.unwrap().raw);
         assert!(redis_mutation::copy_key(&mut connection, &source, &destination, true, false).await.unwrap_err().contains("已存在"));
         assert!(redis_mutation::copy_key(&mut connection, &source, &destination, true, true).await.unwrap_err().contains("只读"));
+        if kind == "hash" {
+            check_hash_operations(&mut connection, &destination).await;
+        }
         redis::cmd("DEL").arg(&destination).query_async::<i64>(&mut connection).await.unwrap();
     }
     let binary = vec![0u8, 255, 128, b' ', b'\n'];
@@ -530,6 +533,39 @@ async fn redis_runtime_contract() {
         remaining.is_empty(),
         "runtime keys were not deleted: {remaining:?}"
     );
+}
+
+// Work only on the copied fixture. Edits must honor read-only mode and
+// stale dialogs must neither overwrite duplicate fields nor recreate keys.
+async fn check_hash_operations(connection: &mut redis::aio::MultiplexedConnection, key: &str) {
+    use redis_mutation::{operate_key, KeyOperation};
+
+    let mut edit: KeyOperation = serde_json::from_value(serde_json::json!({
+        "key":key, "keyType":"hash", "action":"add", "field":"新字段", "value":"原值"
+    })).unwrap();
+    assert!(operate_key(connection, &edit).await.unwrap_err().contains("只读"));
+    edit.read_only = false;
+    operate_key(connection, &edit).await.unwrap();
+    edit.value = "不能覆盖".into();
+    assert!(operate_key(connection, &edit).await.unwrap_err().contains("已存在"));
+    let stored: String = redis::cmd("HGET").arg(key).arg(&edit.field).query_async(connection).await.unwrap();
+    assert_eq!(stored, "原值");
+
+    edit.action = "ttl".into();
+    edit.ttl = 60;
+    operate_key(connection, &edit).await.unwrap();
+    let ttl: i64 = redis::cmd("TTL").arg(key).query_async(connection).await.unwrap();
+    assert!((1..=60).contains(&ttl));
+    edit.ttl = 0;
+    operate_key(connection, &edit).await.unwrap();
+    assert_eq!(redis::cmd("TTL").arg(key).query_async::<i64>(connection).await.unwrap(), -1);
+    edit.action = "remove".into();
+    operate_key(connection, &edit).await.unwrap();
+    assert!(!redis::cmd("HEXISTS").arg(key).arg(&edit.field).query_async::<bool>(connection).await.unwrap());
+    redis::cmd("DEL").arg(key).query_async::<i64>(connection).await.unwrap();
+    edit.action = "add".into();
+    assert!(operate_key(connection, &edit).await.unwrap_err().contains("过期"));
+    assert!(!redis::cmd("EXISTS").arg(key).query_async::<bool>(connection).await.unwrap());
 }
 
 #[tokio::test]

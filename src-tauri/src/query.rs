@@ -8,7 +8,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio_postgres::{Client, NoTls};
+use crate::postgres_connection::Client;
+
+mod diagnostic;
+pub(crate) use diagnostic::Failure;
 
 const MAX_RESULT_BYTES: usize = 8 * 1024 * 1024;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -17,7 +20,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// task. Cancel through its separate socket, then wait for ROLLBACK on the
 /// original connection to acknowledge that pending work has finished.
 pub async fn cancel_and_rollback(client: &Client) -> Result<(), String> {
-    let cancel = tokio::time::timeout(CLEANUP_TIMEOUT, client.cancel_token().cancel_query(NoTls)).await;
+    let cancel = tokio::time::timeout(CLEANUP_TIMEOUT, client.cancel_token().cancel_query()).await;
     match rollback(client).await {
         Ok(()) => Ok(()),
         Err(error) => Err(format!("{error}{}", if matches!(cancel, Ok(Ok(()))) { "" } else { "；取消请求未确认送达" })),
@@ -25,7 +28,18 @@ pub async fn cancel_and_rollback(client: &Client) -> Result<(), String> {
 }
 
 pub async fn rollback(client: &Client) -> Result<(), String> {
-    tokio::time::timeout(CLEANUP_TIMEOUT, client.batch_execute("ROLLBACK"))
+    // CancelRequest travels on a separate socket. A late packet can abort
+    // ROLLBACK itself. Retry only this idempotent cleanup, on this connection,
+    // within the original budget. Never replay user SQL or COMMIT.
+    let cleanup = async {
+        match client.batch_execute("ROLLBACK").await {
+            Err(error) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
+                client.batch_execute("ROLLBACK").await
+            }
+            result => result,
+        }
+    };
+    tokio::time::timeout(CLEANUP_TIMEOUT, cleanup)
         .await.map_err(|_| "清理 PostgreSQL 事务超时（2 秒）".to_string())?
         .map_err(|error| postgres_error("清理 PostgreSQL 事务失败", &error))
 }
@@ -115,6 +129,18 @@ pub(crate) fn sql_statements(sql: &str) -> Vec<&str> {
 }
 
 fn scan_sql_statements(sql: &str) -> (Vec<&str>, bool) {
+    scan_with_words(sql, None)
+}
+
+/// Share the lexer with repair validation so nested comments and literals
+/// can never change the apparent command or transaction boundaries.
+pub(crate) fn preview_words(sql: &str) -> Vec<String> {
+    let mut words = vec![];
+    scan_with_words(sql, Some(&mut words));
+    words
+}
+
+fn scan_with_words<'a>(sql: &'a str, mut words: Option<&mut Vec<String>>) -> (Vec<&'a str>, bool) {
     let bytes = sql.as_bytes();
     let mut index = 0;
     let mut has_content = false;
@@ -159,7 +185,7 @@ fn scan_sql_statements(sql: &str) -> (Vec<&str>, bool) {
                 has_content = true;
                 let escape_string = index > 0
                     && matches!(bytes[index - 1], b'e' | b'E')
-                    && (index < 2 || !is_identifier_byte(bytes[index - 2]));
+                    && (index < 2 || !(is_identifier_byte(bytes[index - 2]) || bytes[index - 2] == b'$'));
                 index = skip_quoted(bytes, index, b'\'', escape_string);
             }
             b'"' => {
@@ -181,6 +207,17 @@ fn scan_sql_statements(sql: &str) -> (Vec<&str>, bool) {
                 } else {
                     has_content = true;
                     index += 1;
+                }
+            }
+            b if is_identifier_byte(b) => {
+                has_content = true;
+                let begin = index;
+                index += 1;
+                while index < bytes.len() && (is_identifier_byte(bytes[index]) || bytes[index] == b'$') {
+                    index += 1;
+                }
+                if let Some(words) = &mut words {
+                    words.push(sql[begin..index].to_ascii_uppercase());
                 }
             }
             _ => {
@@ -218,7 +255,7 @@ fn dollar_quote_delimiter(bytes: &[u8], start: usize) -> Option<usize> {
     if bytes.get(index) == Some(&b'$') {
         return Some(2);
     }
-    if !matches!(bytes.get(index), Some(byte) if byte.is_ascii_alphabetic() || *byte == b'_') {
+    if !matches!(bytes.get(index), Some(byte) if byte.is_ascii_alphabetic() || *byte == b'_' || *byte >= 0x80) {
         return None;
     }
     index += 1;
@@ -237,6 +274,30 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+// PostgreSQL retains E-string escapes across a newline separating two
+// quoted parts. SQL line comments count as whitespace, block comments do not.
+fn continued_string(bytes: &[u8], mut index: usize) -> Option<usize> {
+    let mut newline = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b' ' | b'\t' | 0x0b | 0x0c => index += 1,
+            b'\r' | b'\n' => {
+                newline = true;
+                index += 1;
+            }
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index += 2;
+                while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
+                    index += 1;
+                }
+            }
+            b'\'' if newline => return Some(index + 1),
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn skip_quoted(bytes: &[u8], start: usize, quote: u8, escape_string: bool) -> usize {
     let mut index = start + 1;
     while index < bytes.len() {
@@ -247,6 +308,11 @@ fn skip_quoted(bytes: &[u8], start: usize, quote: u8, escape_string: bool) -> us
         } else if bytes[index] == quote {
             if bytes.get(index + 1) == Some(&quote) {
                 index += 2;
+            } else if escape_string {
+                match continued_string(bytes, index + 1) {
+                    Some(after_quote) => index = after_quote,
+                    None => return index + 1,
+                }
             } else {
                 return index + 1;
             }
@@ -345,7 +411,7 @@ pub async fn execute_read_only(
     query_id: &str,
     started: Instant,
 ) -> Result<QueryResponse, String> {
-    execute_read_only_with_source(client, sql, cancelled, query_id, started, None).await
+    execute_read_only_with_source(client, sql, cancelled, query_id, started, None).await.map_err(|error| error.message)
 }
 
 pub async fn execute_read_only_with_source(
@@ -355,7 +421,7 @@ pub async fn execute_read_only_with_source(
     query_id: &str,
     started: Instant,
     relation: Option<&[String]>,
-) -> Result<QueryResponse, String> {
+) -> Result<QueryResponse, Failure> {
     if !allowed(sql) {
         return Err("当前连接仅允许只读 SQL（SELECT / WITH / EXPLAIN / SHOW / VALUES）".into());
     }
@@ -381,12 +447,12 @@ pub async fn execute_read_only_with_source(
         let statement = client
             .prepare(sql)
             .await
-            .map_err(|e| postgres_error("查询必须是单条语句", &e))?;
+            .map_err(|e| Failure::statement("查询校验失败", &e, sql, cancelled))?;
         let bool_columns = postgres_bool_columns(&statement);
         let stream = client
             .simple_query_raw(sql)
             .await
-            .map_err(|e| postgres_error("查询失败", &e))?;
+            .map_err(|e| Failure::statement("查询失败", &e, sql, cancelled))?;
         futures_util::pin_mut!(stream);
         let mut columns = Vec::new();
         let mut rows = Vec::new();
@@ -398,7 +464,7 @@ pub async fn execute_read_only_with_source(
             }
             let message = match message {
                 Ok(message) => message,
-                Err(error) => return Err(postgres_error("读取查询结果失败", &error)),
+                Err(error) => return Err(Failure::statement("读取查询结果失败", &error, sql, cancelled)),
             };
             match message {
                 tokio_postgres::SimpleQueryMessage::RowDescription(description) => {
@@ -443,7 +509,7 @@ pub async fn execute_read_only_with_source(
             }
         }
         let edit_source = if rows.is_empty() { None } else { query_edit_source(client, &statement, relation).await };
-        Ok(QueryResponse {
+        Ok::<_, Failure>(QueryResponse {
             sqlite_types: None,
             sqlite_schema_changed: None,
             row_count: rows.len(),
@@ -467,10 +533,10 @@ pub async fn execute_read_only_with_source(
         Ok(result) => result,
         Err(_) => {
             let _ = cancel_and_rollback(client).await;
-            Err(timeout_error("查询"))
+            Err(timeout_error("查询").into())
         }
     };
-    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, client.batch_execute("ROLLBACK")).await;
+    let _ = rollback(client).await;
     if cancelled.load(Ordering::Acquire) {
         Err("查询已取消".into())
     } else {
@@ -485,7 +551,7 @@ pub async fn execute_write(
     query_id: &str,
     started: Instant,
     transaction_already_open: bool,
-) -> Result<QueryResponse, String> {
+) -> Result<QueryResponse, Failure> {
     execute_write_with_types(
         client,
         sql,
@@ -506,7 +572,7 @@ async fn execute_write_with_types(
     started: Instant,
     transaction_already_open: bool,
     prepared_bool_columns: Option<Vec<bool>>,
-) -> Result<QueryResponse, String> {
+) -> Result<QueryResponse, Failure> {
     if cancelled.load(Ordering::Acquire) {
         return Err("查询已取消".into());
     }
@@ -522,16 +588,15 @@ async fn execute_write_with_types(
         // Reapply for every request in case a preceding user script changed it.
         let setup = format!("SET {}statement_timeout = '{}'", if transaction_already_open { "LOCAL " } else { "" }, QUERY_TIMEOUT.as_millis());
         client.batch_execute(&setup).await.map_err(|error| postgres_error("设置 PostgreSQL 查询超时失败", &error))?;
-        if cancelled.load(Ordering::Acquire) { return Err("查询已取消".to_string()); }
+        if cancelled.load(Ordering::Acquire) { return Err("查询已取消".into()); }
         let bool_columns = match prepared_bool_columns {
             Some(columns) => columns,
             None if statement_count == 1 && can_describe_result_types(statements[0]) => {
                 let prepared = client.prepare(statements[0]).await.map_err(|error| {
-                    if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) && !cancelled.load(Ordering::Acquire) {
-                        format!("PostgreSQL 第 1 条 SQL 执行中止：{}", error.as_db_error().map(|error| error.message()).unwrap_or("服务器已中止语句"))
-                    } else { postgres_error("第 1 条 SQL 执行失败", &error) }
+                    Failure::statement("第 1 条 SQL 执行失败", &error, statements[0], cancelled)
+                        .in_script(sql, statements[0])
                 })?;
-                if cancelled.load(Ordering::Acquire) { return Err("查询已取消".to_string()); }
+                if cancelled.load(Ordering::Acquire) { return Err("查询已取消".into()); }
                 postgres_bool_columns(&prepared)
             }
             None => Vec::new(),
@@ -540,7 +605,7 @@ async fn execute_write_with_types(
         let stream = client
             .simple_query_raw(sql)
             .await
-            .map_err(|e| postgres_error("写入执行失败", &e))?;
+            .map_err(|e| Failure::statement("写入执行失败", &e, sql, cancelled))?;
         futures_util::pin_mut!(stream);
         let mut columns = Vec::new();
         let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -550,14 +615,13 @@ async fn execute_write_with_types(
         let mut has_result_set = false;
         let mut bytes = 0usize;
         let mut truncated_reason = None;
+        // After dispatch a Stop is only a request. The batch may have
+        // committed already, or failed for another reason. Drain through
+        // ReadyForQuery within the original deadline and keep the server's
+        // actual result. Managed transactions check Stop before committing.
         while let Some(message) = stream.next().await {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("查询已取消".into());
-            }
             let message = message.map_err(|error| {
-                if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) && !cancelled.load(Ordering::Acquire) {
-                    format!("PostgreSQL 第 {} 条 SQL 执行中止：{}", completed + 1, error.as_db_error().map(|error| error.message()).unwrap_or("服务器已中止语句"))
-                } else { postgres_error(&format!("第 {} 条 SQL 执行失败", completed + 1), &error) }
+                Failure::statement(&format!("第 {} 条 SQL 执行失败", completed + 1), &error, sql, cancelled)
             })?;
             match message {
                 tokio_postgres::SimpleQueryMessage::RowDescription(description) => {
@@ -641,7 +705,7 @@ async fn execute_write_with_types(
         if completed != statement_count {
             statement_summaries.clear();
         }
-        Ok(QueryResponse {
+        Ok::<_, Failure>(QueryResponse {
             sqlite_types: None,
             sqlite_schema_changed: None,
             row_count: if columns.is_empty() {
@@ -663,18 +727,18 @@ async fn execute_write_with_types(
     })
     .await;
     match result {
-        Ok(Err(error)) if !transaction_already_open && error.contains("[PG_CONNECTION_LOST]") => {
-            Err(format!("[PG_OUTCOME_UNKNOWN] {error}；执行结果未知，请核对数据库，不要直接重试"))
+        Ok(Err(error)) if !transaction_already_open && error.message.starts_with("[PG_CONNECTION_LOST]") => {
+            Err(format!("[PG_OUTCOME_UNKNOWN] {}；执行结果未知，请核对数据库，不要直接重试", error.message).into())
         }
         Ok(result) => result,
         Err(_) => {
             let cleanup = cancel_and_rollback(client).await;
             if transaction_already_open && cleanup.is_ok() {
-                Err(format!("[TX_ROLLED_BACK] {}；事务已回滚", timeout_error("写入查询")))
+                Err(format!("[TX_ROLLED_BACK] {}；事务已回滚", timeout_error("写入查询")).into())
             } else {
                 let marker = if transaction_already_open { "[TX_MISSING] [TX_OUTCOME_UNKNOWN]" } else { "[PG_OUTCOME_UNKNOWN]" };
                 Err(format!("{marker} {}；执行结果未知，请核对数据库，不要直接重试{}", timeout_error("写入查询"),
-                    cleanup.err().map(|error| format!("；{error}")).unwrap_or_default()))
+                    cleanup.err().map(|error| format!("；{error}")).unwrap_or_default()).into())
             }
         }
     }
@@ -708,32 +772,40 @@ pub(crate) async fn execute_transaction_script(
             // Let PostgreSQL verify the statement boundary using the actual
             // session settings before sending anything via simple query.
             let prepared = client.prepare(statement).await
-                .map_err(|error| postgres_error("SQL 校验失败", &error))?;
+                .map_err(|error| Failure::statement("SQL 校验失败", &error, statement, &active.cancelled))?;
             let bool_columns = postgres_bool_columns(&prepared);
             result = execute_write_with_types(client, statement, &active.cancelled, query_id, started, true, Some(bool_columns))
-                .await.map_err(|message| {
-                    message.strip_prefix("第 1 条 SQL ").map(str::to_owned).unwrap_or(message)
+                .await.map_err(|mut failure| {
+                    if let Some(detail) = failure.message.strip_prefix("第 1 条 SQL ") {
+                        failure.message = detail.to_owned();
+                    }
+                    failure
                 })?;
             summaries.append(&mut result.statement_summaries);
         }
         result.statement_summaries = summaries;
-        Ok::<_, String>(result)
+        Ok::<_, Failure>(result)
     }).await;
 
     // Once finishing starts, Stop can no longer race the final COMMIT.
-    *active.live.lock().await = false;
+    let can_cancel = std::mem::replace(&mut *active.live.lock().await, false);
     let mut result = match execution {
         Ok(Ok(result)) if !active.cancelled.load(Ordering::Acquire) && tokio::time::Instant::now() < deadline => result,
         outcome => {
-            let needs_cancel = !matches!(outcome, Ok(Err(_))) || active.cancelled.load(Ordering::Acquire);
+            // The live lock above waits for a user CancelRequest to finish.
+            // Sending a second one can interrupt the following ROLLBACK.
+            // A deadline or a failed CancelRequest may leave work in flight.
+            let needs_cancel = can_cancel && (outcome.is_err() || active.cancelled.load(Ordering::Acquire));
             let cause = match outcome {
-                Ok(Err(error)) => error,
+                Ok(Err(error)) => error.in_script(sql, statements[current_statement]),
                 _ if active.cancelled.load(Ordering::Acquire) => "查询已取消".into(),
-                _ => timeout_error("执行事务脚本"),
+                _ => timeout_error("执行事务脚本").into(),
             };
-            let rollback = if cause.contains("[TX_ROLLED_BACK]") {
+            // Only native prefixes describe cleanup. Quoted data and
+            // server diagnostics may contain the same text.
+            let rollback = if cause.message.starts_with("[TX_ROLLED_BACK]") {
                 Ok(())
-            } else if cause.contains("[TX_OUTCOME_UNKNOWN]") {
+            } else if cause.message.starts_with("[TX_MISSING] [TX_OUTCOME_UNKNOWN]") {
                 Err((transaction_script::Rollback::Unconfirmed, "未能确认事务回滚".to_string()))
             } else if needs_cancel {
                 cancel_and_rollback(client).await
@@ -742,14 +814,16 @@ pub(crate) async fn execute_transaction_script(
                 rollback(client).await
                     .map_err(|detail| (transaction_script::Rollback::Unconfirmed, detail))
             };
-            return Err(transaction_script::ScriptError::from(cause)
-                .at(sql, &statements, current_statement, false).with_rollback(rollback));
+            let mut failure = transaction_script::ScriptError::from(cause.message)
+                .at(sql, &statements, current_statement, false).with_rollback(rollback);
+            failure.sql_offset = cause.sql_offset;
+            return Err(failure);
         }
     };
     let end_started = Instant::now();
     if let Err(cause) = finish_transaction(client, end == transaction_script::End::Commit,
         deadline.saturating_duration_since(tokio::time::Instant::now())).await {
-        let rollback = if cause.contains("[TX_ROLLED_BACK]") { Ok(()) }
+        let rollback = if cause.starts_with("[TX_MISSING] [TX_ROLLED_BACK]") { Ok(()) }
             else { Err((transaction_script::Rollback::Unconfirmed, "未能确认事务结果".to_string())) };
         return Err(transaction_script::ScriptError::from(cause)
             .at(sql, &statements, statements.len() - 1, false).with_rollback(rollback));
@@ -799,6 +873,25 @@ mod tests {
             let batch = format!("SELECT 1; /* leading /* nested */ comment */ {control};");
             assert!(validate_write_batch(&batch).is_err(), "{batch}");
         }
+    }
+
+    #[test]
+    fn postgres_multiline_literals_keep_statement_boundaries() {
+        for literal in [
+            "$标签$内部;内容$标签$",
+            "$👋$;SELECT$👋$",
+            "E'prefix'\n'\\';suffix'",
+            "e'prefix' -- comment ;\r\n'\\';suffix'",
+            "E'one'\n'\\'two'\n'\\';three'",
+        ] {
+            let sql = format!("SELECT {literal} FROM foo$tag$; SELECT 2;");
+            let statements = sql_statements(&sql);
+            assert_eq!(statements.len(), 2, "{sql}");
+            assert_eq!(statements[1], " SELECT 2");
+            assert_eq!(preview_words(statements[0]).last().unwrap(), "FOO$TAG$");
+        }
+        assert_eq!(sql_statements("SELECT E'x' /*\n*/ '\\'; SELECT 2;").len(), 2);
+        assert_eq!(sql_statements("SELECT value$$tag$ FROM t; SELECT 2;").len(), 2);
     }
 
     #[test]

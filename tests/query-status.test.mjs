@@ -14,3 +14,10 @@ test("does not turn ordinary query failures into cancellations", () => {
   assert.equal(isQueryCancellation(new Error("permission denied for table orders")), false);
   assert.equal(isQueryCancellation(null), false);
 });
+
+test("preserves server interruptions and data containing cancellation tokens", () => {
+  for (const reason of ["statement timeout", "查询取消", "query canceled", "Zeitüberschreitung"]) {
+    assert.equal(isQueryCancellation(`第 2 条 SQL 执行失败（57014）：服务器中止语句 · ${reason}`), false);
+  }
+  assert.equal(isQueryCancellation({message:'查询失败（22P02）：无效的输入值 "57014"'}), false);
+});

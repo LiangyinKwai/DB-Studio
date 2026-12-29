@@ -1,5 +1,32 @@
 use super::*;
 
+async fn redis_console_client_with<F, Fut>(
+    state: &BackendState, key: &str, connect: F,
+) -> Result<(Arc<tokio::sync::Mutex<redis::aio::MultiplexedConnection>>, Arc<RedisConsoleSession>), String>
+where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<redis::aio::MultiplexedConnection, String>> {
+    connect_reserved_console(state, key, reserve_redis_console(state, key)?, connect).await
+}
+
+#[tokio::test]
+async fn redis_profile_change_cancels_reserved_console_before_opening_the_socket() {
+    let state = BackendState::default();
+    let key = redis_console_key("redis-test", "reserved");
+    let access = state.access_profile("redis-test").unwrap();
+    let session = reserve_redis_console(&state, &key).unwrap();
+    assert!(state.lock_profile("redis-test").is_err());
+    drop(access);
+    let exclusive = state.lock_profile("redis-test").unwrap();
+    disconnect_clients(&state, "redis-test").await.unwrap();
+    drop(exclusive);
+    let replacement = reserve_redis_console(&state, &key).unwrap();
+    let result = connect_reserved_console(&state, &key, session, || async {
+        panic!("cancelled session started a socket")
+    }).await;
+    assert!(matches!(result, Err(error) if error.contains("已关闭")));
+    assert!(!*replacement.closed.borrow());
+    assert!(state.redis_console_connections.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn redis_console_release_cancels_an_unfinished_connection_without_reinserting_it() {
     let state = Arc::new(BackendState::default());
@@ -82,21 +109,24 @@ async fn wait_client_count(client: &mut redis::aio::MultiplexedConnection, expec
 }
 
 #[tokio::test]
-#[ignore = "requires local redis-server; starts and removes its own isolated loopback server"]
+#[ignore = "requires local redis-server or DB_STUDIO_TEST_REDIS_PORT on an isolated disposable Redis"]
 async fn redis_console_release_runtime_contract() {
-    let server = DisposableRedis::start();
+    let provided = std::env::var("DB_STUDIO_TEST_REDIS_PORT").ok()
+        .map(|value| value.parse::<u16>().expect("invalid disposable Redis port"));
+    let local = provided.is_none().then(DisposableRedis::start);
+    let port = provided.or_else(|| local.as_ref().map(|server| server.port)).unwrap();
     let mut verifier = timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(client) = local_client(server.port).await { break client; }
+            if let Ok(client) = local_client(port).await { break client; }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap_or_else(|error| panic!("local Redis did not start: {error}; {}", std::fs::read_to_string(server.directory.join("server.log")).unwrap_or_default()));
+    }).await.unwrap_or_else(|error| panic!("local Redis did not start: {error}; {}", local.as_ref().and_then(|server| std::fs::read_to_string(server.directory.join("server.log")).ok()).unwrap_or_default()));
     let state = Arc::new(BackendState::default());
 
     // A socket established by an in-progress connect must also be dropped,
     // even though it has not yet entered the connection cache.
     let key = redis_console_key("test", "opening-socket");
-    let task_state = state.clone(); let task_key = key.clone(); let port = server.port;
+    let task_state = state.clone(); let task_key = key.clone();
     let (started, ready) = tokio::sync::oneshot::channel();
     let opening = tokio::spawn(async move {
         redis_console_client_with(&task_state, &task_key, || async {
@@ -115,7 +145,7 @@ async fn redis_console_release_runtime_contract() {
     // Repeatedly opening/closing consoles must not increase server clients.
     for index in 0..25 {
         let key = redis_console_key("test", &format!("normal-{index}"));
-        let (client, _) = redis_console_client_with(&state, &key, || local_client(server.port)).await.unwrap();
+        let (client, _) = redis_console_client_with(&state, &key, || local_client(port)).await.unwrap();
         assert_eq!(redis_adapter::ping(&mut *client.lock().await).await.unwrap(), "PONG");
         drop(client);
         assert!(release_redis_console_session(&state, &key).unwrap());
@@ -129,7 +159,7 @@ async fn redis_console_release_runtime_contract() {
     let connect = || async {
         connects.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(20)).await;
-        local_client(server.port).await
+        local_client(port).await
     };
     let (first, second) = tokio::join!(redis_console_client_with(&state, &key, connect), redis_console_client_with(&state, &key, connect));
     let (first, _) = first.unwrap(); let (second, _) = second.unwrap();
@@ -141,7 +171,7 @@ async fn redis_console_release_runtime_contract() {
 
     // Closing drops queued MULTI writes and WATCH state with the socket.
     let key = redis_console_key("test", "transaction");
-    let (client, _) = redis_console_client_with(&state, &key, || local_client(server.port)).await.unwrap();
+    let (client, _) = redis_console_client_with(&state, &key, || local_client(port)).await.unwrap();
     for command in ["WATCH lifecycle:queued", "MULTI", "SET lifecycle:queued must-not-commit"] {
         redis_adapter::execute_console_command(&mut *client.lock().await, command).await.unwrap();
     }
@@ -151,7 +181,7 @@ async fn redis_console_release_runtime_contract() {
     let value: Option<String> = redis::cmd("GET").arg("lifecycle:queued").query_async(&mut verifier).await.unwrap();
     assert_eq!(value, None);
     let new_key = redis_console_key("test", "new-transaction");
-    let (client, _) = redis_console_client_with(&state, &new_key, || local_client(server.port)).await.unwrap();
+    let (client, _) = redis_console_client_with(&state, &new_key, || local_client(port)).await.unwrap();
     assert!(redis_adapter::execute_console_command(&mut *client.lock().await, "EXEC").await.unwrap_err().contains("without MULTI"));
     drop(client);
     release_redis_console_session(&state, &new_key).unwrap();
@@ -160,7 +190,7 @@ async fn redis_console_release_runtime_contract() {
     // its response future would leave the driver/socket alive without cleanup.
     for disconnect in [false, true] {
         let key = redis_console_key("test", if disconnect { "blocked-disconnect" } else { "blocked-close" });
-        let task_state = state.clone(); let task_key = key.clone(); let port = server.port;
+        let task_state = state.clone(); let task_key = key.clone();
         let blocked = tokio::spawn(async move {
             let (client, session) = redis_console_client_with(&task_state, &task_key, || local_client(port)).await?;
             run_redis_console_operation(&session, async {

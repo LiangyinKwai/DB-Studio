@@ -106,6 +106,7 @@ export function createWorkspaceFixture() {
     switch (command) {
       case "list_connections": return profiles;
       case "save_connection": return args?.request?.profile || profiles[0];
+      case "choose_connection_ca_file": return "/fixture/证书/数据库测试根证书.pem";
       case "test_connection": return true;
       case "delete_connection": return true;
       case "connect_connection": requireStringConnection(args, command); return true;

@@ -123,7 +123,27 @@ export function quoteIdentifier(value, driver) {
   return quote + value.replaceAll(quote, quote + quote) + quote;
 }
 
-export function sqlValueLiteral(value, driver = 'postgres', { readable = false } = {}) {
+const utf8 = new TextEncoder();
+const hexPairs = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, '0'));
+function textHex(bytes) {
+  if (typeof bytes.toHex === 'function') return bytes.toHex();
+  // Older WebViews lack Uint8Array.toHex. Keep the large path in typed
+  // arrays instead of allocating one JS string or array slot per byte.
+  if (bytes.length < 512) {
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) hex += hexPairs[bytes[i]];
+    return hex;
+  }
+  const out = new Uint8Array(2 * bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    const pair = hexPairs[bytes[i]];
+    out[i * 2] = pair.charCodeAt(0);
+    out[i * 2 + 1] = pair.charCodeAt(1);
+  }
+  return new TextDecoder().decode(out);
+}
+
+export function sqlValueLiteral(value, driver = 'postgres', { readable = false, checkSize } = {}) {
   if (driver === 'sqlite') return sqliteValueLiteral(value);
   if (!['postgres', 'mysql'].includes(driver)) throw new Error('此数据库暂不支持数据写入');
   if (value === null) return 'NULL';
@@ -136,18 +156,19 @@ export function sqlValueLiteral(value, driver = 'postgres', { readable = false }
     catch { throw new Error('JSON 数据无法序列化'); }
   }
   if (typeof value !== 'string') throw new Error('写入内容必须为文本、数值、布尔值、JSON 或 NULL');
-  if (readable && !/[\\\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) {
+  if (/\p{Cs}/u.test(value)) throw new Error('单元格包含无效 Unicode 字符');
+  if (readable && !/[\\\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) {
     const prefix = driver === 'mysql' && /[^\x00-\x7f]/.test(value) ? '_utf8mb4' : '';
     return `${prefix}'${value.replaceAll("'", "''")}'`;
   }
   if (driver === 'mysql') {
     // Backslashes and control characters need a mode-independent representation.
-    const bytes = new TextEncoder().encode(value);
-    if (new TextDecoder().decode(bytes) !== value) throw new Error('单元格包含无效 Unicode 字符');
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-    return `CONVERT(X'${hex}' USING utf8mb4)`;
+    const bytes = utf8.encode(value);
+    checkSize?.(bytes.length * 2 + "CONVERT(X'' USING utf8mb4)".length);
+    return `CONVERT(X'${textHex(bytes)}' USING utf8mb4)`;
   }
   if (value.includes('\0')) throw new Error('PostgreSQL 文本不能包含空字符');
+  checkSize?.(value.length + 3);
   return `E'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;
 }
 
@@ -171,7 +192,7 @@ export function sqlTypedValueLiteral(value, dataType = '', driver = 'postgres', 
       if (/^0x/i.test(value)) hex = value.slice(2);
       else { try { const encoded = JSON.parse(value); if (encoded.$dbStudio === 'mysql-binary') hex = encoded.hex; } catch {} }
     }
-    if (typeof hex !== 'string' || !/^(?:[a-f\d]{2})*$/i.test(hex)) throw new Error('二进制字段需要 0x 开头的偶数位十六进制文本');
+    if (typeof hex !== 'string' || hex.length % 2 || /[^a-f\d]/i.test(hex)) throw new Error('二进制字段需要 0x 开头的偶数位十六进制文本');
     return `X'${hex}'`;
   }
   const bit = String(dataType).match(/^bit(?:\((\d+)\))?$/i);

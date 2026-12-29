@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium, revealObject, selectPostgresTarget, setTabReadOnly } from "./playwright-import.mjs";
+import { launchDatabaseBrowser, revealObject, selectPostgresTarget, setTabReadOnly } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -24,6 +24,9 @@ function serve(directory) {
 }
 
 const fixture = createWorkspaceFixture();
+Object.assign(fixture.profiles.find(p => p.id === "conn-dev"), {
+  sslMode: "verify-full", postgresCaCertPath: "/fixture/证书/已保存的服务器 CA.pem",
+});
 const checks = [];
 const failures = [];
 const check = async (name, fn) => {
@@ -41,7 +44,7 @@ const waitFor = async (predicate, label, timeout = 5000) => {
 
 if (!existsSync(join(dist, "index.html"))) throw new Error("dist missing; run npm run build:frontend first");
 const { server, port } = await serve(dist);
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME || undefined });
+const browser = await launchDatabaseBrowser();
 const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 900 } });
 await context.addInitScript(({ profiles }) => {
   window.__DB_STUDIO_FIXTURE__ = true;
@@ -330,6 +333,19 @@ await check("write mode executes SQL directly and supports transaction rollback"
   await page.locator("#beginTransaction").click();
   await waitFor(() => calls("begin_transaction").length > beforeBegin, "begin transaction invoke");
   expect(await page.locator("#commitTransaction").isEnabled(), "commit button is disabled in an open transaction");
+  const previousEdits = calls("save_connection").length + calls("delete_connection").length;
+  await page.locator("#connectionList [data-edit-id='conn-dev']").click();
+  await page.locator("#connectionDatabase").fill("other_database");
+  await page.locator("#saveConnection").click();
+  await page.locator("#connectionFeedback").filter({ hasText: /手动事务.*app/ }).waitFor();
+  await page.locator("#connectionDriverTrigger").click();
+  await page.locator("#connectionDriverMenu [data-driver='mysql']").click();
+  await page.locator("#deleteConnection").click();
+  await page.locator("#connectionFeedback").filter({ hasText: /手动事务.*app/ }).waitFor();
+  expect(await page.locator("#confirmActionModal").isHidden(), "offered deletion during a transaction");
+  expect(calls("save_connection").length + calls("delete_connection").length === previousEdits, "profile change reached an open transaction");
+  await page.locator("#cancelConnection").click();
+  expect(await page.locator("#commitTransaction").isEnabled(), "profile edit lost the transaction");
   const beforeRollback = calls("rollback_transaction").length;
   await page.locator("#rollbackTransaction").click();
   await waitFor(() => calls("rollback_transaction").length > beforeRollback, "rollback transaction invoke");
@@ -569,7 +585,30 @@ await check("connection driver choices switch fields and submit the selected dri
   await modal.locator("#connectionDriverMenu [data-driver='postgres']").click();
   expect(await modal.locator("#connectionPort").inputValue() === "5432", "PostgreSQL port did not restore");
   expect(await modal.locator("#connectionDatabase").inputValue() === "postgres", "Redis database leaked into PostgreSQL connection");
-  expect(!(await modal.locator("#connectionTlsField").isVisible()), "Redis TLS field remained visible for PostgreSQL");
+  const tls = modal.locator("#connectionTls");
+  expect(await tls.isVisible() && !await tls.isChecked(), "new PostgreSQL TLS should be opt-in");
+  await tls.check();
+  expect(await modal.locator("#connectionTlsMode").innerText() === "verify-full", "PostgreSQL trust mode");
+  await modal.locator("#chooseConnectionCa").click();
+  await modal.locator("#clearConnectionCa").waitFor();
+  await modal.locator("#testConnection").click();
+  await modal.locator("#connectionFeedback").filter({ hasText: "TLS 连接成功" }).waitFor();
+  const pg = calls("test_connection").at(-1).args.request.profile;
+  expect(pg.tls && pg.sslMode === "verify-full" && pg.postgresCaCertPath === "/fixture/证书/数据库测试根证书.pem", "PostgreSQL certificate not sent");
+  expect(!pg.redisCaCertPath, "PostgreSQL certificate must not override Redis");
+  expect(await modal.evaluate(node => {
+    const header = node.querySelector(".dialog-header").getBoundingClientRect();
+    const actions = node.querySelector(".dialog-actions").getBoundingClientRect();
+    const fields = node.querySelector(".connection-form");
+    return header.top >= 0 && actions.bottom <= innerHeight &&
+      fields.scrollWidth <= fields.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1;
+  }), "PostgreSQL TLS header and actions must stay visible");
+  await modal.screenshot({ path: join(evidenceDir, "connection-postgres-tls.png") });
+  await modal.locator("#clearConnectionCa").click();
+  expect(!await modal.locator("#connectionCaPath").inputValue(), "clear custom CA");
+  expect(!(await modal.locator("#connectionFeedback").innerText()), "stale connection result");
+  await modal.locator("#chooseConnectionCa").click();
+  await modal.locator("#clearConnectionCa").waitFor();
   await modal.locator("#connectionDriverTrigger").click();
   await modal.locator("#connectionDriverMenu [data-driver='mysql']").click();
   expect(await modal.locator("#connectionPort").inputValue() === "3306", "MySQL port did not default to 3306");
@@ -577,6 +616,7 @@ await check("connection driver choices switch fields and submit the selected dri
   expect(!(await modal.locator("#connectionDatabaseField").isVisible()), "MySQL default database field should be omitted");
   expect(await modal.locator("#connectionDatabase").inputValue() === "", "MySQL connection unexpectedly defaulted to a database");
   expect(await modal.locator("#connectionTlsField").isVisible(), "MySQL TLS field is missing");
+  expect(!await tls.isChecked() && await modal.locator("#connectionCaField").isHidden(), "PostgreSQL transport leaked into MySQL");
   const beforeMysql = calls("test_connection").length;
   await modal.locator("#testConnection").click();
   await waitFor(() => calls("test_connection").length > beforeMysql, "MySQL test connection invoke");
@@ -610,6 +650,42 @@ await check("connection driver choices switch fields and submit the selected dri
   await modal.locator("#cancelConnection").click();
 });
 
+await check("late file choices cannot replace another connection's CA or SQLite path", async () => {
+  const modal = page.locator("#connectionModal");
+  const open = () => page.locator("#newConnection").click();
+  const delayChoice = () => page.evaluate(() => {
+    const invoke = window.__FIXTURE_INVOKE__;
+    window.__FIXTURE_INVOKE__ = (command, args) => {
+      if (!["choose_connection_ca_file", "choose_sqlite_file"].includes(command)) return invoke(command, args);
+      window.__FIXTURE_INVOKE__ = invoke;
+      return new Promise((resolve, reject) => { window.finishPicker = { resolve, reject }; });
+    };
+  });
+  await open();
+  await modal.locator("#connectionTls").check();
+  await delayChoice();
+  await modal.locator("#chooseConnectionCa").click();
+  await modal.locator("#cancelConnection").click();
+  await open();
+  await modal.locator("#connectionTls").check();
+  await page.evaluate(() => window.finishPicker.resolve("/fixture/old.pem"));
+  expect(!await modal.locator("#connectionCaPath").inputValue(), "old CA affected a new form");
+  await delayChoice();
+  await modal.locator("#chooseConnectionCa").click();
+  await modal.locator("#chooseConnectionCa").click();
+  await modal.locator("#clearConnectionCa").waitFor();
+  await page.evaluate(() => window.finishPicker.reject(new Error("old failure")));
+  expect(!await modal.locator("#connectionFeedback").textContent(), "old failure affected a newer result");
+  await modal.locator("#connectionDriverTrigger").click();
+  await modal.locator("#connectionDriverMenu [data-driver='sqlite']").click();
+  await delayChoice();
+  await modal.locator("#chooseSqliteFile").click();
+  await modal.locator("#sqliteFile").fill("/fixture/edited.db");
+  await page.evaluate(() => window.finishPicker.resolve("/fixture/old.db"));
+  expect(await modal.locator("#sqliteFile").inputValue() === "/fixture/edited.db", "old file replaced a typed path");
+  await modal.locator("#cancelConnection").click();
+});
+
 await check("password controls toggle without changing credentials or submitting the form", async () => {
   await page.locator("#newConnection").click();
   const modal = page.locator("#connectionModal");
@@ -626,7 +702,9 @@ await check("password controls toggle without changing credentials or submitting
   await toggle.focus();
   await page.keyboard.press("Space");
   expect(await password.getAttribute("type") === "password", "keyboard could not hide the password");
+  expect(await toggle.evaluate(button => button === document.activeElement), "Space moved focus off the toggle");
   await page.keyboard.press("Enter");
+  expect(await toggle.evaluate(button => button === document.activeElement), "Enter moved focus off the toggle");
   expect(await password.getAttribute("type") === "text", "keyboard could not show the password");
   expect(calls("save_connection").length + calls("test_connection").length === before, "password toggle submitted a connection request");
   await modal.locator("#cancelConnection").click();
@@ -667,16 +745,18 @@ await check("global password controls cover dynamic fields and reset independent
 
 await check("editing connections preserves custom databases and resets Redis DB on driver changes", async () => {
   expect(await page.locator("#queryConnection, #queryDatabase").count() === 0, "connection/database pickers are still present");
-  await page.locator("[data-edit-id='conn-dev']").click();
+  await page.locator("#connectionList [data-edit-id='conn-dev']").click();
   const modal = page.locator("#connectionModal");
   expect(await modal.locator("#connectionUser").inputValue() === "fixture", "editing replaced the saved username");
+  expect(await modal.locator("#connectionTls").isChecked(), "saved verify-full connection was downgraded");
+  expect(await modal.locator("#connectionCaPath").inputValue() === "/fixture/证书/已保存的服务器 CA.pem", "saved private CA was lost");
   expect(await modal.locator("#connectionDatabase").inputValue() === "app", "editing replaced the saved PostgreSQL database");
   await modal.locator("#connectionDriverTrigger").click();
   await modal.locator("#connectionDriverMenu [data-driver='postgres']").click();
   expect(await modal.locator("#connectionDatabase").inputValue() === "app", "reselecting the same driver replaced the custom database");
   await modal.locator("#cancelConnection").click();
 
-  await page.locator("[data-edit-id='redis-local']").click();
+  await page.locator("#connectionList [data-edit-id='redis-local']").click();
   await modal.locator("#connectionDriverTrigger").click();
   await modal.locator("#connectionDriverMenu [data-driver='mysql']").click();
   expect(!(await modal.locator("#connectionDatabaseField").isVisible()), "MySQL default database field should be omitted when editing");
@@ -808,7 +888,6 @@ await check("Redis keyspace browsing, value editing, and key management stay dri
   await ensureConnection("redis-local");
   await expandRedisDatabase(0);
   await waitFor(() => page.locator("[data-redis-key]").count().then((count) => count === 2), "Redis key browser");
-  const redisCallsBefore = calls("list_redis_keys").length;
   await page.locator("[data-redis-key='users:1']").click();
   await waitFor(() => page.locator("#tableToolbarTitle").innerText().then((value) => value.trim() === "users:1"), "Redis value tab");
   expect(calls("get_redis_value").length >= 1, "Redis value was not loaded");
@@ -825,7 +904,11 @@ await check("Redis keyspace browsing, value editing, and key management stay dri
   await page.locator("#redisContextMenu [data-redis-context-action='delete']").click();
   await page.locator("#confirmActionAccept").click();
   await waitFor(() => calls("delete_redis_key").length > deleteCallsBefore, "Redis key delete");
-  expect(calls("list_redis_keys").length > redisCallsBefore, "Redis key list did not refresh after delete");
+  const removal = calls("delete_redis_key").at(-1);
+  const deletedAt = fixture.calls.indexOf(removal);
+  await waitFor(() => fixture.calls.slice(deletedAt + 1).some(({ command, args }) =>
+    command === "list_redis_keys" && args.connectionId === removal.args.connectionId &&
+    args.database === removal.args.database && args.cursor === 0), "refresh the same Redis database after delete");
   await ensureConnection("conn-dev");
 });
 
@@ -897,6 +980,49 @@ await check("SQLite and MariaDB keep their saved providers, browse targets and q
       }
     }
     expect(!errors.length, errors.join(", "));
+  } finally { await view.close(); }
+});
+
+await check("switching a PostgreSQL endpoint clears old rows, keeps SQL and restores read-only mode", async () => {
+  const fresh = createWorkspaceFixture();
+  const view = await browser.newPage();
+  view.setDefaultTimeout(6000);
+  try {
+    await view.addInitScript(() => { window.__TAURI__ = { core: { invoke: (...args) => window.__fixture(...args) } }; });
+    await view.exposeFunction("__fixture", async (command, args) => {
+      if (command === "save_connection") Object.assign(fresh.profiles[0], args.request.profile);
+      return fresh.invoke(command, args);
+    });
+    await view.goto(`http://127.0.0.1:${port}/`);
+    await view.locator("#connectionList [data-connection-id='conn-dev']").click();
+    await view.locator("#connectionMode").filter({ hasText: "已连接" }).waitFor();
+    await view.locator("#addQueryTab").click();
+    await selectPostgresTarget(view, "app", "public");
+    await setTabReadOnly(view, false);
+    const editor = view.locator("#sqlEditor .cm-content");
+    const sql = "SELECT 'fixture_tab_b'";
+    await editor.fill(sql);
+    await view.locator("#runQuery").click();
+    const cell = view.locator("#resultGrid .db-grid-cell").filter({ hasText: "tab-b" });
+    await cell.waitFor();
+    const executed = () => fresh.callsFor("execute_mutation").length + fresh.callsFor("execute_query").length;
+    const count = executed();
+    expect(count === 1, `expected one initial SELECT, got ${count}`);
+    const change = async (field, value) => {
+      await view.locator("#connectionList [data-edit-id='conn-dev']").click();
+      await view.locator(field).fill(value);
+      await view.locator("#saveConnection").click();
+      await view.locator("#connectionModal").waitFor({ state: "hidden" });
+    };
+    await change("#connectionName", "另一个显示名");
+    expect(await cell.isVisible(), "renaming a profile cleared its results");
+    await change("#connectionHost", "another.fixture.local");
+    expect(fresh.profiles[0].host === "another.fixture.local", "requested endpoint was lost");
+    expect(await cell.isHidden(), "old endpoint rows are still visible");
+    expect((await editor.innerText()).trim() === sql, "switching hosts lost the SQL draft");
+    await view.locator(".query-tab.active .tab-select").click({ button: "right" });
+    expect(await view.locator("#tabReadOnly").getAttribute("aria-checked") === "true", "write mode survived a target change");
+    expect(executed() === count, "changing a host executed SQL");
   } finally { await view.close(); }
 });
 

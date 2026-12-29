@@ -18,7 +18,13 @@ test('settings show the actual endpoint; remote HTTP and embedded credentials ar
     ['http://127.0.0.1:11434', 'http://127.0.0.1:11434/v1/chat/completions'],
     ['https://host.test/proxy/v1/', 'https://host.test/proxy/v1/chat/completions'],
     ['http://[::1]/chat/completions', 'http://[::1]/chat/completions'],
-  ]) assert.equal(modelTarget(input).url, output);
+  ]) {
+    assert.equal(modelTarget(input).url, output);
+    assert.equal(modelTarget(input).modelsUrl, output.replace('/chat/completions', '/models'));
+  }
+  assert.equal(modelTarget('https://model.test/proxy/v1/chat/completions/').modelsUrl,
+    'https://model.test/proxy/v1/models');
+  assert.equal(modelTarget('docker://model-runner').modelsUrl, undefined);
   assert.equal(modelTarget('docker://model-runner').docker, true);
   for (const invalid of ['docker://other', 'file:///tmp/model', 'http://intranet', 'https://user:password@test',
     'http://localhost.example.org', 'https://example.org/x?key=secret', 'https://example.org/#other', 'https://host.test/?', 'https://host.test/#', 'https:host.test']) {
@@ -47,6 +53,23 @@ test('model mapping excludes values, manually assigned, generated and occupied f
   for (const invalid of [[...local, local[0]], [{ ...local[0], target: 3 }], [{ ...local[0], source: 7 }],
     [{ ...local[0], target: 2 }], [{ ...local[0], reason: null }]]) assert.throws(() => review(invalid));
   assert.deepEqual(used, ['', '', 'email', '']);
+});
+
+test('wide offline mappings keep source order and discard both sides of ambiguous alias groups', () => {
+  const sources = Array.from({ length: 512 }, (_, i) => ({ id: i * 2, name: `列_Ａ-${i}` }));
+  const targets = Array.from({ length: 1600 }, (_, i) => ({ id: i + 7, name: `列a.${i}` })).reverse();
+  sources[0].name = '电子邮件';
+  sources[1].name = 'Ｅｍａｉｌ';
+  sources[2].name = '创建时间';
+  sources[3].name = ' / - ';
+  sources[4].name = '客户编号';
+  targets.push({ id: 2000, name: 'email_address' }, { id: 2001, name: 'created_at' },
+    { id: 2002, name: 'CreatedAt' }, { id: 2003, name: '_' }, { id: 2004, name: 'Customer.Code' });
+  const proposals = localMappings({ sources, targets });
+  assert.deepEqual(proposals[0], { source: 8, target: 2004, reason: '中英文字段常用别名' });
+  assert.deepEqual(proposals.slice(1), sources.slice(5).map(({ id }) => ({
+    source: id, target: id / 2 + 7, reason: '忽略大小写与分隔符后同名',
+  })));
 });
 
 test('offline proposals abstain on collisions, and warn about units, identifiers and lost precision', () => {

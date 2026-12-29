@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { setTabReadOnly } from '../playwright-import.mjs';
+import { editorText, setTabReadOnly, waitForEditorDraft } from '../playwright-import.mjs';
 import { configureDockerModel } from './docker-model.mjs';
 
 // Opt-in accuracy smoke test. The model must already be installed. A model
@@ -54,12 +54,20 @@ export async function verifyDockerAi({ page, openTable, calls, query, run }) {
   const fix = await request('.ai-repair');
   assert.match(fix.sql, /^SELECT\s+name\s+FROM\s+products\s+WHERE\s+id\s*=\s*:kb_1\s*;?$/i);
   await page.locator('.ai-repair [data-preview]').click();
-  await page.locator('.ai-repair [data-report] summary').click();
+  const report = page.locator('.ai-repair [data-report]');
+  await report.locator('.kb-returned summary').click();
   const result = calls.findLast(c => c.command === 'preview_sqlite_repair').value;
   assert.deepEqual(result.rows, [['手工笔记本']]);
+  assert.deepEqual(result.sample, { columnCount:1, clipped:false });
+  assert.equal(await report.locator('.kb-returned tbody td').innerText(), '手工笔记本');
+  await report.locator('.kb-sqlite-stats summary').click();
+  assert.ok(result.sqliteStats.vmSteps > 0);
+  assert.match(await report.locator('.kb-sqlite-stats').innerText(), /虚拟机步数/);
   await snap('repair');
   await page.locator('.ai-repair [data-accept]').click();
-  assert.equal((await editor.innerText()).trim().replace(/\s/g, '').toLowerCase(), sql.replace('naem','name').replace(/\s/g, '').toLowerCase());
+  const fixed = await editorText(editor);
+  await waitForEditorDraft(page, fixed);
+  assert.equal(fixed.trim().replace(/\s/g, '').toLowerCase(), sql.replace('naem','name').replace(/\s/g, '').toLowerCase());
   assert.equal(calls.filter(c => c.command === 'execute_mutation').length, 0);
   assert.deepEqual((await query('SELECT * FROM products')).rows, [['1', '手工笔记本']]);
   console.log(`PASS Docker ${model}: mapped 2 columns, rehearsed 3 rows, fixed query returned expected value`);

@@ -1,3 +1,7 @@
+import { importBudget, ImportCellError, reuseTextLiterals } from './import-sql.js';
+import { delimiters, detectDelimiter, readFileText } from './import-text.js';
+import { unpackIssueFile } from './import-issues.js';
+import { postgresInput } from './postgres-transfer.js';
 import { buildPrimaryKeyPredicate, sqlTypedValueLiteral, validateCellDraft } from './cell-edit.js';
 import { sqliteImportFields, sqliteInserts, sqliteTarget, sqliteTransferLiteral, validateSqliteTypes } from './sqlite-transfer.js';
 import { parse as parseJson, stringify as stringifyJson, isLosslessNumber } from 'lossless-json';
@@ -23,33 +27,57 @@ export function encodeDelimited({ columns, rows }, delimiter = ',') {
 }
 
 export function decodeDelimited(source, delimiter = ',') {
-  if (![',', '\t', ';'].includes(delimiter)) throw new Error('分隔符无效');
+  if (!delimiters.includes(delimiter)) throw new Error('分隔符无效');
   const text = source.replace(/^\uFEFF/, '');
-  const matrix = []; let row = [], value = '', quoted = false, inside = false, closed = false;
-  const finishCell = () => {
+  const matrix = [];
+  let row = [], from = 0, quoted = false, inside = false, closed = false, escaped = false;
+  // Slice once per cell. Appending each character creates millions of temporary
+  // strings for a single large text field, especially in a quoted CSV.
+  const position = () => `${matrix.length ? `第 ${matrix.length} 条数据` : '表头'}第 ${row.length + 1} 列`;
+  function finishCell(end) {
     if (row.length >= MAX_COLUMNS) throw new Error(`最多导入 ${MAX_COLUMNS} 列`);
-    row.push(!quoted && value === '\\N' ? null : value);
-    value = ''; quoted = false; closed = false;
-  };
-  const finishRow = () => { finishCell(); matrix.push(row); row = []; if (matrix.length > MAX_IMPORT_ROWS + 1) throw new Error(`最多导入 ${MAX_IMPORT_ROWS} 行，请拆分文件`); };
-  for (let index = 0; index < text.length; index++) {
-    const ch = text[index];
-    if (inside) {
-      if (ch === '"') { if (text[index + 1] === '"') { value += '"'; index++; } else { inside = false; closed = true; } }
-      else value += ch;
-    } else if (ch === delimiter) finishCell();
-    else if (ch === '\r' || ch === '\n') { if (ch === '\r' && text[index + 1] === '\n') index++; finishRow(); }
-    else if (ch === '"' && value === '' && !closed) { inside = true; quoted = true; }
-    else { if (closed || ch === '"') throw new Error('引号格式无效，请使用双引号转义字段中的引号'); value += ch; }
+    const value = quoted ? text.slice(from + 1, end - 1) : text.slice(from, end);
+    row.push(!quoted && value === '\\N' ? null : escaped ? value.replaceAll('""', '"') : value);
+    quoted = closed = escaped = false;
   }
-  if (inside) throw new Error('文件中存在未闭合的双引号');
-  if (value || row.length || quoted) finishRow();
+  function finishRow() {
+    if (matrix.length && row.length !== matrix[0].length) {
+      throw new Error(`第 ${matrix.length} 条数据的列数与表头不一致，应有 ${matrix[0].length} 列，实际 ${row.length} 列`);
+    }
+    matrix.push(row);
+    if (matrix.length > MAX_IMPORT_ROWS + 1) throw new Error(`最多导入 ${MAX_IMPORT_ROWS} 行，请拆分文件`);
+    row = [];
+  }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inside) {
+      if (ch !== '"') continue;
+      if (text[i + 1] === '"') { escaped = true; i++; }
+      else { inside = false; closed = true; }
+    } else if (ch === delimiter || ch === '\r' || ch === '\n') {
+      finishCell(i);
+      if (ch !== delimiter) {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        finishRow();
+      }
+      from = i + 1;
+    } else if (ch === '"' && i === from) {
+      inside = quoted = true;
+    } else if (closed || ch === '"') {
+      throw new Error(`${position()}引号格式无效，请使用双引号转义字段中的引号`);
+    }
+  }
+  if (inside) throw new Error(`${position()}存在未闭合的双引号`);
+  if (from < text.length || row.length) { finishCell(text.length); finishRow(); }
   const columns = (matrix.shift() || []).map(scalarText);
   return validateTable({ columns, rows: matrix });
 }
 
 const jsonNumber = value => {
   const raw = value.value, number = Number(raw);
+  // A database decimal may be smaller than JavaScript's smallest normal
+  // float. Keep the exact literal instead of rounding a nonzero value to 0.
+  if (Math.abs(number) < 2 ** -1022 && /[1-9]/.test(raw.split(/[eE]/, 1)[0])) return raw;
   return !Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number)) || raw.replace(/\D/g, '').length > 15 ? raw : number;
 };
 export function parseLosslessJson(text) {
@@ -66,9 +94,15 @@ function validateTable(data) {
 }
 
 export function decodeJson(text) {
-  const source = parseJson(text.replace(/^\uFEFF/, ''));
+  const input = parseJson(text.replace(/^\uFEFF/, ''));
+  const report = unpackIssueFile(input, MAX_IMPORT_ROWS);
+  const source = report || input;
   if (source && !Array.isArray(source) && Array.isArray(source.columns) && Array.isArray(source.rows)) {
     const data = validateTable({ columns: source.columns, rows: source.rows });
+    if (report) {
+      data.sourceRows = report.sourceRows;
+      data.issueHistory = report.issueHistory;
+    }
     if (source.sqliteTypes != null) {
       data.sqliteTypes = source.sqliteTypes;
       validateSqliteTypes(data);
@@ -96,64 +130,135 @@ export function decodeJson(text) {
 }
 
 async function excel() { const module = await import('exceljs'); return module.default || module; }
-function excelValue(value) {
+function excelValue(cell, formulaType) {
+  // ExcelJS drops falsy cached results (0 and false) from cell.value.
+  const formula = cell.type === formulaType;
+  const value = formula ? cell.result : cell.value;
+  if (formula && value == null) throw new Error('XLSX 公式没有缓存结果，请先在 Excel 中计算并保存');
   if (value == null || typeof value === 'string' || typeof value === 'boolean') return value ?? null;
   if (typeof value === 'number') { if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) throw new Error('XLSX 中有精度不可靠的数字，请将长整数在源文件中存为文本'); return value; }
   if (value instanceof Date) return value.toISOString();
   if (value.richText) return value.richText.map(part => part.text).join('');
-  if (value.formula || value.sharedFormula) { if (!Object.hasOwn(value, 'result')) throw new Error('XLSX 公式没有缓存结果，请先在 Excel 中计算并保存'); return excelValue(value.result); }
   if (value.hyperlink) return value.text || value.hyperlink;
   throw new Error('XLSX 包含不支持的单元格或错误值，请先在源文件中处理');
 }
 
-export async function readTransferFile(file, { format = file.name.split('.').at(-1).toLowerCase(), sheet = 0, delimiter = format === 'txt' ? '\t' : ',' } = {}) {
+function readWorksheet(worksheet, sheets, formulaType) {
+  const rowCount = worksheet.rowCount;
+  if (!rowCount) return { columns: [], rows: [], sheets };
+  // columnCount walks the entire sheet. Read it once, and avoid creating
+  // empty ExcelJS cells for gaps in sparse rows.
+  const tooLarge = { columns: [], rows: [], sheets, error: '工作表过大，请限制为 10000 行、512 列以内' };
+  if (rowCount > MAX_IMPORT_ROWS + 1) return tooLarge;
+  const columnCount = worksheet.columnCount;
+  if (columnCount > MAX_COLUMNS) return tooLarge;
+  function values(index) {
+    const row = Array(columnCount).fill(null);
+    worksheet.findRow(index)?.eachCell((cell, column) => {
+      try { row[column - 1] = excelValue(cell.master, formulaType); }
+      catch (error) { throw new Error(`单元格 ${cell.address}：${error.message}`); }
+    });
+    return row;
+  }
+  const columns = values(1).map(scalarText);
+  const rows = Array.from({ length: rowCount - 1 }, (_, index) => values(index + 2));
+  return { ...validateTable({ columns, rows }), sheets };
+}
+
+export async function readTransferFile(file, { format = file.name.split('.').at(-1).toLowerCase(), sheet = 0, encoding, delimiter = format === 'txt' ? '\t' : ',' } = {}) {
   if (file.size > MAX_IMPORT_BYTES) throw new Error('文件不能超过 20 MiB，请拆分后导入');
   if (format === 'xlsx') {
     const Excel = await excel(); const workbook = new Excel.Workbook();
     await workbook.xlsx.load(await file.arrayBuffer());
     const sheets = workbook.worksheets.map(sheet => sheet.name), worksheet = workbook.worksheets[sheet];
     if (!worksheet) throw new Error('XLSX 没有可读取的工作表');
-    if (!worksheet.rowCount) return { columns: [], rows: [], sheets };
-    if (worksheet.rowCount > MAX_IMPORT_ROWS + 1 || worksheet.columnCount > MAX_COLUMNS) return { columns: [], rows: [], sheets, error: '工作表过大，请限制为 10000 行、512 列以内' };
-    const matrix = [];
-    for (let index = 1; index <= worksheet.rowCount; index++) {
-      const row = worksheet.getRow(index);
-      matrix.push(Array.from({ length: worksheet.columnCount }, (_, column) => excelValue(row.getCell(column + 1).value)));
+    try { return readWorksheet(worksheet, sheets, Excel.ValueType.Formula); }
+    catch (error) {
+      // Keep the selector usable when only the current sheet is invalid.
+      error.sheets = sheets;
+      throw error;
     }
-    return { ...validateTable({ columns: (matrix.shift() || []).map(scalarText), rows: matrix }), sheets };
   }
-  const text = await file.text();
+  const delimited = format === 'csv' || format === 'txt';
+  const input = await readFileText(file, delimited ? encoding : undefined);
+  const { text } = input;
   if (format === 'json') return decodeJson(text);
-  if (format === 'csv' || format === 'txt') return decodeDelimited(text, delimiter);
+  if (delimited) {
+    const separator = delimiter === 'auto' ? detectDelimiter(text, format === 'txt' ? '\t' : ',') : delimiter;
+    const table = decodeDelimited(text, separator);
+    if (encoding || delimiter === 'auto') {
+      table.encoding = input.encoding;
+      table.delimiter = separator;
+    }
+    return table;
+  }
   if (format === 'sql') return { sql: text.replace(/^\uFEFF/, '') };
   throw new Error('支持 SQL、CSV、JSON、TXT、XLSX 文件');
 }
 
 const required = field => !field.nullable && !field.identity && !field.generated && field.defaultValue == null;
 export function autoMapColumns(source, fields) {
-  const used = new Set();
+  const writable = fields.filter(field => !field.generated);
+  const unique = (names, key) => {
+    const index = new Map();
+    for (const name of names) index.set(key(name), index.has(key(name)) ? null : name);
+    return index;
+  };
+  const identity = name => name;
+  const fold = name => name.toLowerCase();
+  const exact = unique(source, identity), inputs = unique(source, fold);
+  const targets = unique(writable.map(f => f.name), fold);
+  const names = new Set(writable.map(f => f.name));
+  // An exact match must never be displaced by an earlier folded match.
+  // Leave duplicate headers and case-sensitive ambiguities for explicit review.
   return source.map(column => {
-    const found = fields.find(field => !field.generated && !used.has(field.name) && field.name === column)
-      || fields.find(field => !field.generated && !used.has(field.name) && field.name.toLowerCase() === column.toLowerCase());
-    if (found) used.add(found.name);
-    return found?.name || '';
+    if (!exact.get(column)) return '';
+    if (names.has(column)) return column;
+    const key = fold(column);
+    return inputs.get(key) && targets.get(key) || '';
   });
 }
 
+const converter = (driver, literal) => (input, field, budget) =>
+  importCellLiteral(input, field, driver, undefined, literal, budget);
+
 export function buildImportSql(data, mapping, table, driver = 'postgres', valueLiteral = sqlTypedValueLiteral) {
-  return compileImport(data, mapping, table, driver, valueLiteral, false);
+  return compileImport(data, mapping, table, driver, converter(driver, valueLiteral));
+}
+
+// The editor may revisit the same values repeatedly while mapping columns,
+// correcting cells or undoing. Always recheck the mapping and rebuild the
+// complete SQL. SQLite has per-cell storage tags and a separate compiler.
+export function createImportCompiler(table, driver) {
+  const convert = converter(driver, sqlTypedValueLiteral);
+  const reuse = reuseTextLiterals(convert);
+  return (data, mapping) => compileImport(data, mapping, table, driver, data.rows?.length >= 512 ? reuse : convert);
 }
 
 export function buildInspectionRows(data, mapping, table) {
   return compileImport(data, mapping, table, 'sqlite', null, true);
 }
 
-function compileImport(data, mapping, table, driver, valueLiteral, individual) {
-  if (driver === 'sqlite') {
-    sqliteTarget(table);
-    validateTable(data);
-    if (!Array.isArray(mapping) || mapping.length !== data.columns.length) throw new Error('源列和目标字段映射不完整');
-  } else if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table.kind)) throw new Error('仅支持导入 PostgreSQL/MySQL/SQLite 数据表');
+// Share the exact dialect conversions between the cell editor and the final
+// compilation. Never splice a text draft directly into an INSERT.
+export function importCellLiteral(original, field, driver, storage, valueLiteral = sqlTypedValueLiteral, budget = importBudget()) {
+  if (original === undefined) {
+    if (required(field)) throw new Error('缺少必填字段');
+    return 'DEFAULT';
+  }
+  if (driver === 'sqlite') return sqliteTransferLiteral(original, field, storage);
+  let value = original === null ? null : scalarText(original);
+  if (driver === 'postgres') value = postgresInput(value, field.dataType);
+  validateCellDraft(value, { dataType: field.dataType, allowNull: field.nullable === true });
+  const bool = typeof original === 'boolean' && (driver !== 'postgres' || /^(?:bool|boolean)$/i.test(field.dataType));
+  return valueLiteral(bool ? original : value, field.dataType, driver, budget);
+}
+
+function compileImport(data, mapping, table, driver, convert, individual = false) {
+  if (driver === 'sqlite') sqliteTarget(table);
+  else if (!['postgres', 'mysql'].includes(driver) || !['table', 'partitioned_table'].includes(table.kind)) throw new Error('仅支持导入 PostgreSQL/MySQL/SQLite 数据表');
+  validateTable(data);
+  if (!Array.isArray(mapping) || mapping.length !== data.columns.length) throw new Error('源列和目标字段映射不完整');
   if (!data.rows.length) throw new Error('文件没有可导入的数据行');
   const fields = driver === 'sqlite' ? sqliteImportFields(table) : table.columns || [];
   const selected = mapping.map((name, index) => ({ field: fields.find(field => field.name === name), index, name })).filter(item => item.name);
@@ -162,19 +267,24 @@ function compileImport(data, mapping, table, driver, valueLiteral, individual) {
   if (selected.some(item => !item.field || item.field.generated)) throw new Error('目标字段无效，生成列不能导入');
   for (const field of fields) if (required(field) && !selected.some(item => item.name === field.name)) throw new Error(`缺少必填字段：${field.name}`);
   if (driver === 'sqlite') return sqliteInserts(data, selected, table, required, individual);
-  const records = data.rows.map((row, index) => '(' + selected.map(({ field, index: column }) => {
-    let value = row[column];
-    if (value === undefined) { if (required(field)) throw new Error(`第 ${index + 1} 行缺少必填字段 ${field.name}`); return 'DEFAULT'; }
-    const original = value;
-    if (value !== null) value = scalarText(value);
-    try { validateCellDraft(value, { dataType: field.dataType, allowNull: field.nullable === true }); }
-    catch (error) { throw new Error(`第 ${index + 1} 行 ${field.name}：${error.message}`); }
-    return valueLiteral(typeof original === 'boolean' ? original : value, field.dataType, driver);
-  }).join(', ') + ')');
   const override = driver === 'postgres' && selected.some(({ field }) => field.identity && field.identityGeneration !== 'byDefault') ? ' OVERRIDING SYSTEM VALUE' : '';
-  const sql = `INSERT INTO ${quote(table.schema, driver)}.${quote(table.name, driver)} (${selected.map(item => quote(item.name, driver)).join(', ')})${override}\nVALUES\n${records.join(',\n')};`;
-  if (new TextEncoder().encode(sql).length > 8 * 1024 * 1024) throw new Error('生成的 SQL 超过 8 MiB，请拆分文件后导入');
-  return sql;
+  const target = `${quote(table.schema, driver)}.${quote(table.name, driver)}`;
+  const names = selected.map(item => quote(item.name, driver)).join(', ');
+  const header = `INSERT INTO ${target} (${names})${override}\nVALUES\n`;
+  const budget = importBudget();
+  budget.add(header);
+  const chunks = [header];
+  for (const [index, row] of data.rows.entries()) {
+    const values = selected.map(({ field, index: column }) => {
+      try {
+        return convert(row[column], field, budget);
+      } catch (error) { throw new ImportCellError(index, column, field.name, error.message); }
+    });
+    const chunk = (index ? ',\n(' : '(') + values.join(', ') + ')';
+    budget.add(chunk);
+    chunks.push(chunk);
+  }
+  return chunks.join('') + ';';
 }
 
 export function buildCopiedRowsSql(data, table, driver, operation) {

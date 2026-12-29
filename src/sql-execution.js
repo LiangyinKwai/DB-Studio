@@ -1,3 +1,4 @@
+import { postgresKeywords } from "./sql-tokens.js";
 import { sqlDialect } from "./database-drivers.js";
 import { MySQL, PostgreSQL } from "@codemirror/lang-sql";
 
@@ -87,20 +88,25 @@ export function sqlTransactionAction(sql, driver) {
 
 // Classification is for routing and confirmation only; the backend validates SQL.
 export function sqlExecutionInfo(sql, driver = "postgres") {
+  const summarize = keywords => ({
+    count: keywords.length,
+    keywords,
+    singleRead: keywords.length === 1 && /^(SELECT|SHOW|EXPLAIN|VALUES)$/i.test(keywords[0]),
+  });
+  if (driver === 'postgres' && /\$|[Ee]'/.test(sql)) {
+    const words = postgresKeywords(sql);
+    if (words) return summarize(words);
+  }
   const dialect = sqlDialect(driver);
-  const statements = [];
+  const keywords = [];
   dialect.language.parser.parse(sql).iterate({
     enter(node) {
       if (node.name !== "Statement") return;
       const text = sql.slice(node.from, node.to);
       if (!text.replace(/[;\s]/g, "")) return false;
-      statements.push({ text, keyword: text.match(/^[a-z]+/i)?.[0]?.toUpperCase() || "SQL" });
+      keywords.push(text.match(/^[a-z]+/i)?.[0]?.toUpperCase() || "SQL");
       return false;
     },
   });
-  return {
-    count: statements.length,
-    keywords: statements.map((statement) => statement.keyword),
-    singleRead: statements.length === 1 && /^(SELECT|SHOW|EXPLAIN|VALUES)$/i.test(statements[0].keyword),
-  };
+  return summarize(keywords);
 }

@@ -176,6 +176,12 @@ test('transaction rollback requires backend confirmation for every SQL driver', 
   assert.equal(f.runtime.transactionDidRollback(new Error('failed update'), 'postgres'), false);
   assert.equal(f.runtime.transactionDidRollback(new Error('[TX_ROLLED_BACK] failed update'), 'postgres'), true);
   assert.equal(f.runtime.transactionDidRollback(new Error('[TX_MISSING] [TX_OUTCOME_UNKNOWN] lost connection'), 'postgres'), false);
+  const quoted = new Error('执行失败（P0001）：[TX_ROLLED_BACK] [TX_MISSING] [TX_OUTCOME_UNKNOWN]');
+  assert.equal(f.runtime.transactionDidRollback(quoted), false);
+  assert.equal(f.runtime.transactionDidEnd(quoted), false);
+  assert.equal(f.runtime.transactionOutcomeUnknown(quoted), false);
+  assert.equal(f.runtime.transactionDidRollback({ rollback:'unconfirmed', message:'[TX_ROLLED_BACK] value' }), false);
+  assert.equal(f.runtime.transactionDidRollback(new Error('[TX_MISSING] [TX_ROLLED_BACK] 事务已回滚')), true);
 });
 
 test('table save writes multiple cells directly without per-cell confirmations and preserves sibling row changes', async () => {

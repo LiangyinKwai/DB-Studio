@@ -114,6 +114,18 @@ pub struct Draft {
     credential: Credential,
 }
 
+// No model ID or prompt is required to discover models. A list request
+// cannot change the stored configuration or authorize a new key binding.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelListRequest {
+    revision: String,
+    endpoint: String,
+    reviewed_url: String,
+    timeout_secs: u64,
+    credential: Credential,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Secret {
     endpoint: String,
@@ -296,6 +308,30 @@ impl Vault {
         let (mut config, credential, input) = match action {
             Action::Settings => return self.view(&saved).map(Prepared::View),
             Action::Save { draft } => return self.save(path, &saved, draft).map(Prepared::View),
+            Action::ListModels { request, .. } => {
+                verify_revision(&request.revision, &saved)?;
+                let mut config = Config {
+                    endpoint: request.endpoint,
+                    timeout_secs: request.timeout_secs,
+                    ..Config::default()
+                };
+                let chat = config.check(false)?;
+                if config.endpoint == DOCKER {
+                    return Err("请使用 Docker 本机模型列表".into());
+                }
+                // Derive the route from the same validated base as chat.
+                // The URL shown in the dialog is only a consistency check.
+                let url = chat.join("../models").map_err(|_| "模型列表地址无效")?;
+                if url.as_str() != request.reviewed_url {
+                    return Err("模型列表地址已改变，请重新核对".into());
+                }
+                let (_, key) = self.resolve(&saved, request.credential, &config.endpoint)?;
+                return Ok(Prepared::Models {
+                    url,
+                    key,
+                    timeout: config.timeout_secs,
+                });
+            }
             Action::Test { draft, .. } => {
                 verify_revision(&draft.revision, &saved)?;
                 (draft.config, draft.credential, None)
@@ -308,7 +344,11 @@ impl Vault {
                     return Err("请先启用 AI 模型".into());
                 }
                 input.validate()?;
-                (saved.config.clone(), Credential::Keep, Some(input))
+                (
+                    saved.config.clone(),
+                    Credential::Keep,
+                    Some(Box::new(input)),
+                )
             }
             Action::DockerModels | Action::Cancel { .. } => return Err("请求已取消".into()),
         };

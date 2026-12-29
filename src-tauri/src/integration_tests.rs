@@ -6,23 +6,21 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-use tokio_postgres::{Client, NoTls};
 
 async fn connect() -> Client {
     let host = std::env::var("DB_STUDIO_TEST_PGHOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = std::env::var("DB_STUDIO_TEST_PGPORT").unwrap_or_else(|_| "55432".into());
     let user = std::env::var("DB_STUDIO_TEST_PGUSER").unwrap_or_else(|_| "dbstudio_test".into());
     let database = std::env::var("DB_STUDIO_TEST_PGDATABASE").unwrap_or_else(|_| "postgres".into());
-    let (client, connection) = tokio_postgres::Config::new()
-        .host(&host)
-        .port(port.parse().unwrap())
-        .user(&user)
-        .dbname(&database)
-        .connect(NoTls)
-        .await
-        .expect("connect disposable postgres");
-    tokio::spawn(async move { let _ = connection.await; });
-    client
+    let ca = std::env::var("DB_STUDIO_TEST_PGCA").ok();
+    let profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+        "id":"runtime", "name":"PostgreSQL test", "host":host,
+        "port":port.parse::<u16>().unwrap(), "database":database, "user":user,
+        "sslMode": if ca.is_some() { "verify-full" } else { "disable" },
+        "postgresCaCertPath":ca
+    })).unwrap();
+    let password = std::env::var("DB_STUDIO_TEST_PGPASSWORD").unwrap_or_default();
+    connect_postgres(&profile, &password).await.expect("connect disposable postgres")
 }
 
 #[tokio::test]
@@ -79,7 +77,7 @@ async fn mysql_query_edit_source_runtime_contract() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL, never a user database"]
 async fn postgres_catalog_write_timeout_runtime_contract() {
-    let client = connect().await;
+    let mut client = connect().await;
     client.batch_execute("CREATE TEMP TABLE timeout_probe (id integer)").await.unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
 
@@ -92,7 +90,7 @@ async fn postgres_catalog_write_timeout_runtime_contract() {
     let started = Instant::now();
     let deadline_start = started - QUERY_TIMEOUT + Duration::from_millis(200);
     let failure = query::execute_write(&client, "INSERT INTO timeout_probe VALUES (1); SELECT pg_sleep(10)",
-        &cancelled, "local-deadline", deadline_start, false).await.unwrap_err();
+        &cancelled, "local-deadline", deadline_start, false).await.unwrap_err().message;
     assert!(started.elapsed() < Duration::from_secs(3), "{failure}");
     assert!(failure.contains("[PG_OUTCOME_UNKNOWN]"), "{failure}");
     assert!(!failure.contains("事务已回滚"), "an implicit commit's lost reply is not proof of rollback: {failure}");
@@ -102,14 +100,26 @@ async fn postgres_catalog_write_timeout_runtime_contract() {
     // The server timeout is independent of the client deadline, and a server
     // timeout must retain its reason rather than impersonating a user cancel.
     let server_error = query::execute_write(&client, "SET statement_timeout = '60ms'; SELECT pg_sleep(10)",
-        &cancelled, "server-deadline", Instant::now(), false).await.unwrap_err();
-    assert!(server_error.contains("statement timeout"), "{server_error}");
+        &cancelled, "server-deadline", Instant::now(), false).await.unwrap_err().message;
+    // Compare with this server's message, in the active lc_messages locale.
+    let reference = client.batch_execute("BEGIN; SET LOCAL statement_timeout = '60ms'; SELECT pg_sleep(10)")
+        .await.unwrap_err();
+    client.batch_execute("ROLLBACK").await.unwrap();
+    let db = reference.as_db_error().unwrap();
+    assert_eq!(db.code(), &tokio_postgres::error::SqlState::QUERY_CANCELED);
+    assert_eq!(server_error, format!("第 2 条 SQL 执行失败（57014）：服务器中止语句 · {}", db.message()));
+
+    client.batch_execute("CREATE FUNCTION pg_temp.stop_query() RETURNS integer LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION USING ERRCODE = '57014', MESSAGE = '测试资源限制'; END $$").await.unwrap();
+    let read_error = query::execute_read_only(&mut client, "SELECT pg_temp.stop_query()", &cancelled,
+        "server-stop", Instant::now()).await.unwrap_err();
+    assert!(read_error.ends_with("（57014）：服务器中止语句 · 测试资源限制"), "{read_error}");
     let restored = query::execute_write(&client, "SHOW statement_timeout", &cancelled, "reset-timeout", Instant::now(), false).await.unwrap();
     assert_eq!(restored.rows[0][0].as_str(), Some("30s"));
 
     client.batch_execute("BEGIN; INSERT INTO timeout_probe VALUES (2)").await.unwrap();
     let failure = query::execute_write(&client, "SELECT pg_sleep(10)", &cancelled, "transaction-deadline",
-        Instant::now() - QUERY_TIMEOUT + Duration::from_millis(200), true).await.unwrap_err();
+        Instant::now() - QUERY_TIMEOUT + Duration::from_millis(200), true).await.unwrap_err().message;
     assert!(failure.contains("[TX_ROLLED_BACK]"), "{failure}");
     assert!(!failure.contains("OUTCOME_UNKNOWN"), "successful explicit rollback is confirmed: {failure}");
     assert_eq!(client.query_one("SELECT count(*) FROM timeout_probe", &[]).await.unwrap().get::<_, i64>(0), 0);
@@ -150,6 +160,20 @@ async fn postgres_catalog_late_cancel_runtime_contract() {
     assert!(!cancel.unwrap(), "an expired query ID cannot cancel a reused transaction connection");
     result.unwrap();
     assert!(!stale.cancelled.load(Ordering::Acquire));
+
+    let state = BackendState::default();
+    let registration = state.register_postgres_query(&client, "interrupted").unwrap();
+    assert!(state.register_postgres_query(&client, "interrupted").is_err());
+    let stale = registration.active.clone();
+    drop(registration);
+    assert!(!state.cancel_postgres_query("interrupted").await.unwrap());
+    let next = state.register_postgres_query(&client, "interrupted").unwrap();
+    assert!(!cancel_postgres_query(&stale).await.unwrap());
+    assert!(!next.active.cancelled.load(Ordering::Acquire));
+    next.finish().await;
+    assert!(!state.cancel_postgres_query("interrupted").await.unwrap());
+    drop(next);
+    assert!(state.queries.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -620,32 +644,7 @@ async fn mysql_read_only_and_disconnect_runtime_contract() {
         .await.unwrap_err();
     assert!(drain_error.contains("1146") && drain_error.contains(&format!("missing_{suffix}")), "{drain_error}");
 
-    let state = BackendState::default();
-    let mut transaction = pool.get_conn().await.unwrap();
-    transaction.query_drop("START TRANSACTION").await.unwrap();
-    transaction
-        .query_drop(format!("UPDATE `{table}` SET id = 2000 WHERE id = 1"))
-        .await
-        .unwrap();
-    state
-        .mysql_connections
-        .lock()
-        .unwrap()
-        .insert("mysql-test".into(), Arc::new(pool.clone()));
-    state.mysql_transactions.lock().unwrap().insert(
-        "mysql-test\u{1f}app".into(),
-        Arc::new(tokio::sync::Mutex::new(transaction)),
-    );
-    timeout(
-        Duration::from_secs(5),
-        disconnect_clients(&state, "mysql-test"),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(state.mysql_connections.lock().unwrap().is_empty());
-    assert!(state.mysql_transactions.lock().unwrap().is_empty());
-    assert!(pool.get_conn().await.is_err());
+    verify_mysql_disconnect(&pool, &table, "id = 1").await;
     let verifier = Pool::new(opts);
     {
         let mut conn = verifier.get_conn().await.unwrap();
@@ -666,6 +665,35 @@ async fn mysql_read_only_and_disconnect_runtime_contract() {
             .unwrap();
     }
     verifier.disconnect().await.unwrap();
+}
+
+// Both MySQL drivers must hold a manual transaction open until a user
+// explicitly commits, rolls back or confirms a disconnect.
+async fn verify_mysql_disconnect(pool: &mysql_async::Pool, table: &str, filter: &str) {
+    let state = BackendState::default();
+    let mut transaction = pool.get_conn().await.unwrap();
+    transaction.query_drop("START TRANSACTION").await.unwrap();
+    transaction
+        .query_drop(format!("UPDATE `{table}` SET id = 2000 WHERE {filter}"))
+        .await
+        .unwrap();
+    let active = Arc::new(tokio::sync::Mutex::new(transaction));
+    state.mysql_connections.lock().unwrap()
+        .insert("mysql-test".into(), Arc::new(pool.clone()));
+    state.mysql_transactions.lock().unwrap()
+        .insert(transaction_key("mysql-test", Some("app"), ""), active.clone());
+    assert!(state.edit_profile("mysql-test").is_err());
+    assert!(state.edit_profile("mysql-test-other").is_ok());
+    assert_eq!(active.lock().await.query_first::<u64, _>(
+        format!("SELECT COUNT(*) FROM `{table}` WHERE id = 2000")
+    ).await.unwrap(), Some(1));
+    drop(active);
+    timeout(Duration::from_secs(5), disconnect_clients(&state, "mysql-test"))
+        .await.unwrap().unwrap();
+    assert!(state.mysql_connections.lock().unwrap().is_empty());
+    assert!(state.mysql_transactions.lock().unwrap().is_empty());
+    assert!(state.edit_profile("mysql-test").is_ok());
+    assert!(pool.get_conn().await.is_err());
 }
 
 #[tokio::test]
@@ -875,6 +903,54 @@ async fn postgres_table_ddl_roundtrip_runtime_contract() {
     assert!(details.table_ddl.unwrap().unsupported_reason.is_some());
 }
 
+// The cancellation packet travels on a separate socket and may arrive after
+// the statement has finished. Use a table lock to mark when the original
+// batch is in flight, then emulate a Stop that hasn't reached the server.
+#[tokio::test]
+#[ignore = "requires scripts/verify-postgres.sh disposable PostgreSQL"]
+async fn postgres_autocommit_stop_race() {
+    let client = connect().await;
+    let reader = connect().await;
+    let state = BackendState::default();
+    let pid: i32 = client.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+    reader.batch_execute("CREATE TABLE stop_probe (id int PRIMARY KEY)").await.unwrap();
+    for (sql, committed) in [
+        ("INSERT INTO stop_probe VALUES (1); SELECT id FROM stop_probe", true),
+        ("INSERT INTO stop_probe VALUES (2); INSERT INTO stop_probe VALUES (1)", false),
+    ] {
+        reader.batch_execute("BEGIN; LOCK TABLE stop_probe IN ACCESS EXCLUSIVE MODE").await.unwrap();
+        let id = "late-stop";
+        let run = execute_mutation_with_client(&state, &client, sql, id, Instant::now(), false, false);
+        let (outcome, ()) = tokio::join!(run, async {
+            timeout(Duration::from_secs(4), async {
+                loop {
+                    let blocked: bool = reader.query_one("SELECT EXISTS(SELECT FROM pg_locks
+                        WHERE pid=$1 AND relation='stop_probe'::regclass AND NOT granted)", &[&pid])
+                        .await.unwrap().get(0);
+                    if blocked { break; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            state.queries.lock().unwrap().get(id).unwrap().cancelled.store(true, Ordering::Release);
+            reader.batch_execute("COMMIT").await.unwrap();
+        });
+        let ids: Vec<i32> = reader.query_one("SELECT array_agg(id ORDER BY id) FROM stop_probe", &[])
+            .await.unwrap().get(0);
+        assert_eq!(ids, [1]);
+        assert!(!state.cancel_postgres_query(id).await.unwrap());
+        if committed {
+            let result = outcome.unwrap();
+            assert_eq!(result.rows[0][0], "1");
+            assert_eq!(result.statement_summaries.len(), 2);
+        } else {
+            let error = outcome.unwrap_err();
+            assert!(error.message().contains("（23505）"), "{error:?}");
+        }
+    }
+    reader.batch_execute("DROP TABLE stop_probe").await.unwrap();
+    eprintln!("PASS late Stop preserves autocommit success and constraint failure");
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/verify-postgres.sh disposable PostgreSQL"]
 async fn postgres_transaction_script_runtime_contract() {
@@ -899,6 +975,26 @@ async fn postgres_transaction_script_runtime_contract() {
     assert!(!result.statement_summaries[1].has_result_set);
     assert!(result.statement_summaries[2].has_result_set);
     assert_eq!(result.statement_summaries[3].row_count, None);
+    // Server positions are one-based characters in the text sent to PostgreSQL.
+    // A prepared statement may omit delimiters or begin after a prior statement.
+    let offset_of = |sql: &str| Some(sql.split_once("naem").unwrap().0.encode_utf16().count());
+    let typo = "   /* 头 🐘 */ SELECT '🐘', naem FROM script_probe.items;";
+    let mut read = connect().await;
+    let error = query::execute_read_only_with_source(&mut read, typo, &active().cancelled, "pg-query-pos", Instant::now(), None)
+        .await.unwrap_err();
+    assert_eq!(error.sql_offset, offset_of(typo));
+    assert!(error.message.contains("42703"));
+    for sql in [typo.to_string(), format!("SELECT '前置 🐘';\n{typo}")] {
+        let error = query::execute_write(&client, &sql, &active().cancelled, "pg-write-pos", Instant::now(), false)
+            .await.unwrap_err();
+        assert_eq!(error.sql_offset, offset_of(&sql));
+    }
+    let script = format!("BEGIN;\n SELECT '🐘'; -- 本地注释\n{typo}\nROLLBACK;");
+    let failure = query::execute_transaction_script(&client, &script, &active(), "pg-script-pos", Instant::now())
+        .await.unwrap_err();
+    assert_eq!(failure.sql_offset, offset_of(&script));
+    assert_eq!(failure.rollback, transaction_script::Rollback::Succeeded);
+    assert_eq!(failure.statement.unwrap().number, 3);
     let failed_sql = "INSERT INTO script_probe.items VALUES (1, 'duplicate');";
     let failing_script = format!("BEGIN;\n UPDATE script_probe.items SET label='变更 🐘'; -- 注释\n {failed_sql}\n COMMIT;");
     let error = query::execute_transaction_script(&client, &failing_script,
@@ -916,24 +1012,59 @@ async fn postgres_transaction_script_runtime_contract() {
     assert!(error.message.contains("注释未闭合"), "{error:?}");
     assert_eq!(error.rollback, transaction_script::Rollback::NotStarted);
 
-    let cancel = active();
-    let run = query::execute_transaction_script(&client, "BEGIN;
-        UPDATE script_probe.items SET label='cancelled'; SELECT pg_sleep(10);
-        COMMIT;", &cancel, "pg-script-cancel", Instant::now());
-    let (outcome, sent) = tokio::join!(run, async {
-        tokio::time::timeout(Duration::from_secs(4), async {
-            loop {
-                let sleeping: bool = reader.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%SELECT pg_sleep(10)%' AND wait_event='PgSleep')", &[])
-                    .await.unwrap().get(0);
-                if sleeping { return cancel_postgres_query(&cancel).await; }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.unwrap()
-    });
-    assert!(sent.unwrap());
-    assert_eq!(outcome.unwrap_err().rollback, transaction_script::Rollback::Succeeded);
-    let actual: String = reader.query_one("SELECT label FROM script_probe.items WHERE id=1", &[]).await.unwrap().get(0);
+    // A server diagnostic can quote data that resembles a lifecycle tag.
+    // Verify actual cleanup on this same connection, not just the UI label.
+    client.batch_execute("CREATE FUNCTION script_probe.report_value() RETURNS int LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION '[TX_ROLLED_BACK] [TX_OUTCOME_UNKNOWN] [PG_CONNECTION_LOST]'; END $$").await.unwrap();
+    let error = query::execute_transaction_script(&client, "BEGIN;
+        UPDATE script_probe.items SET label='rejected'; SELECT script_probe.report_value(); COMMIT;",
+        &active(), "pg-script-diagnostic", Instant::now()).await.unwrap_err();
+    assert!(error.message.contains("[TX_ROLLED_BACK]"));
+    assert_eq!(error.rollback, transaction_script::Rollback::Succeeded);
+    let actual: String = client.query_one("SELECT label FROM script_probe.items WHERE id=1", &[]).await.unwrap().get(0);
     assert_eq!(actual, "a;b");
+    let direct = query::execute_write(&client, "SELECT script_probe.report_value()", &active().cancelled,
+        "pg-diagnostic", Instant::now(), false).await.unwrap_err();
+    assert!(!direct.message.starts_with("[PG_OUTCOME_UNKNOWN]"), "{direct:?}");
+
+    // Other catalog tests also execute pg_sleep, sometimes concurrently.
+    // Wait for this script's actual backend before sending the cancellation.
+    let pid: i32 = client.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+    let rounds = std::env::var("KEYBAY_PG_CANCEL_CYCLES").ok()
+        .map(|v| v.parse::<usize>().unwrap()).unwrap_or(3);
+    assert!((1..=500).contains(&rounds));
+    for round in 1..=rounds {
+        let cancel = active();
+        let run = query::execute_transaction_script(&client, "BEGIN;
+            UPDATE script_probe.items SET label='cancelled'; SELECT pg_sleep(10);
+            COMMIT;", &cancel, "pg-script-cancel", Instant::now());
+        let (outcome, sent) = tokio::join!(run, async {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let sleeping: bool = reader.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity
+                        WHERE pid=$1 AND state='active' AND wait_event='PgSleep')", &[&pid])
+                        .await.unwrap().get(0);
+                    if sleeping {
+                        let sent = cancel_postgres_query(&cancel).await;
+                        assert!(!cancel_postgres_query(&cancel).await.unwrap());
+                        return sent;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap()
+        });
+        assert!(sent.unwrap());
+        let failure = outcome.unwrap_err();
+        assert_eq!(failure.rollback, transaction_script::Rollback::Succeeded, "round {round}: {failure:?}");
+        assert_eq!(failure.statement.unwrap().number, 3);
+        assert_eq!(failure.message, "查询已取消");
+        assert!(!*cancel.live.lock().await);
+        let actual = reader.query_one("SELECT label, (SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid=$1)
+            FROM script_probe.items WHERE id=1", &[&pid]).await.unwrap();
+        assert_eq!(actual.get::<_, String>(0), "a;b");
+        assert!(actual.get::<_, bool>(1), "round {round}: transaction left open");
+    }
+    eprintln!("PASS {rounds} script cancellations with rollback and session reuse");
 }
 
 #[tokio::test]
@@ -1286,7 +1417,7 @@ async fn postgres_catalog_and_query_runtime_contract() {
         true,
     )
     .await;
-    assert!(control.unwrap_err().contains("第 2 条"));
+    assert!(control.unwrap_err().message.contains("第 2 条"));
     assert!(client
         .query_one("SELECT to_regclass('app.must_not_exist')::text", &[])
         .await
@@ -1303,7 +1434,7 @@ async fn postgres_catalog_and_query_runtime_contract() {
         &client, "ALTER TABLE app.orders ADD COLUMN must_rollback boolean; COMMENT ON COLUMN app.orders.missing_column IS 'fail';",
         &Arc::new(AtomicBool::new(false)), "atomic-error", Instant::now(), false,
     ).await;
-    assert!(failed_batch.unwrap_err().contains("第 2 条"));
+    assert!(failed_batch.unwrap_err().message.contains("第 2 条"));
     assert_eq!(client.query_one("SELECT count(*) FROM pg_attribute WHERE attrelid='app.orders'::regclass AND attname='must_rollback'", &[]).await.unwrap().get::<_, i64>(0), 0);
 
     let committed = query::execute_write(
@@ -1545,7 +1676,7 @@ async fn postgres_catalog_and_query_runtime_contract() {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(80)).await;
         cancel_flag.store(true, Ordering::Release);
-        let _ = token.cancel_query(NoTls).await;
+        let _ = token.cancel_query().await;
     });
     let started = Instant::now();
     let result = query::execute_read_only(
@@ -1556,7 +1687,7 @@ async fn postgres_catalog_and_query_runtime_contract() {
         started,
     )
     .await;
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err(), "查询已取消");
     assert!(started.elapsed() < Duration::from_secs(5));
     let reusable = query::execute_read_only(
         &mut client,
@@ -1598,7 +1729,11 @@ async fn mariadb_connection_catalog_and_sql() {
     assert!(mysql::execute_read_only(&pool,"SELECT 1; DELETE FROM orders","deny",Instant::now()).await.is_err());
     let result = mysql::execute_read_only(&pool,"SELECT id, note FROM orders","read",Instant::now()).await.unwrap();
     assert_eq!(result.rows[0], vec![Value::from("9223372036854775807"),Value::from("KEYBAY")]);
-    pool.disconnect().await.unwrap();
+    verify_mysql_disconnect(&pool, "orders", "id = 9223372036854775807").await;
+    let verifier = mysql::connect(&profile, &env::var("KEYBAY_MARIADB_PASSWORD").unwrap()).unwrap();
+    let after = mysql::execute_read_only(&verifier, "SELECT id, note FROM orders", "after-disconnect", Instant::now()).await.unwrap();
+    assert_eq!(after.rows, result.rows);
+    verifier.disconnect().await.unwrap();
 }
 
 #[test]

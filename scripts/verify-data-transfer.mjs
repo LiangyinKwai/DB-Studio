@@ -6,7 +6,9 @@ import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { encodeDelimited } from '../src/data-transfer.js';
-import { chromium, revealObject } from './playwright-import.mjs';
+import { checkImportReader } from './fixtures/import-reader.mjs';
+import { checkSqlFormatting } from './fixtures/sql-format.mjs';
+import { launchDatabaseBrowser, revealObject } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
 
 // UI/IPC fixture only: no user database is read or modified.
@@ -24,7 +26,7 @@ const server = createServer((req, res) => {
   createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await context.addInitScript(() => { window.__DB_STUDIO_FIXTURE__ = true; window.__TAURI__ = { core: { invoke: (...args) => window.__FIXTURE_INVOKE__(...args) } }; });
 await context.exposeFunction('__FIXTURE_INVOKE__', async (command, args) => {
@@ -38,7 +40,10 @@ await context.exposeFunction('__FIXTURE_INVOKE__', async (command, args) => {
 });
 const page = await context.newPage(); page.setDefaultTimeout(10000);
 const errors = []; page.on('pageerror', error => errors.push(error.message));
-const excelRequests = [];
+const excelRequests = [], dialogs = [];
+page.on('request', request => {
+  if (/\/chunks\/(data-import-ui|repair-ui|docker-preview|settings)-/.test(request.url())) dialogs.push(request.url());
+});
 page.on('request', request => { if (/\/chunks\/exceljs[^/]*\.js(?:\?|$)/.test(request.url())) excelRequests.push(request.url()); });
 const until = async predicate => { for (let i = 0; i < 200; i++) { if (await predicate()) return; await new Promise(done => setTimeout(done, 25)); } throw new Error('condition timeout'); };
 async function choose(format, name, contents) {
@@ -48,6 +53,12 @@ async function choose(format, name, contents) {
   await (await chooser).setFiles({ name, mimeType: format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/plain', buffer: Buffer.isBuffer(contents) ? contents : Buffer.from(contents) });
 }
 const apply = () => page.locator('.data-import-dialog [data-apply]');
+const acknowledgeLeadingZero = async () => {
+  const panel = page.locator('.data-import-dialog');
+  await panel.locator('[data-risk]').filter({hasText:'前导零'}).waitFor();
+  assert.ok(await apply().isDisabled());
+  await panel.locator('[data-ack]').check();
+};
 async function confirmImport() {
   const before = imports.length;
   await apply().click();
@@ -63,6 +74,7 @@ try {
   await revealObject(page.locator('[data-object-id="public.orders"] .object-main'));
   await page.locator('[data-object-id="public.orders"] .object-main').dblclick();
   await page.locator('#resultGrid [data-grid-cell]').first().waitFor();
+  assert.deepEqual(dialogs, [], 'opening a table should not load AI or import dialogs');
   await page.locator('#resultFilter').fill('alpha');
   for (const format of ['sql', 'csv', 'json', 'txt', 'xlsx']) {
     assert.equal(excelRequests.length, 0, 'XLSX code must stay unloaded during startup and text exports');
@@ -107,12 +119,14 @@ try {
   assert.match(imports.at(-1).sql, /"n":9007199254740999/);
   failImport = false; await confirmImport();
   await choose('txt', 'source.txt', 'id\tnote\tpayload\n0003\t\t\\N');
+  await acknowledgeLeadingZero();
   await until(() => apply().isEnabled()); await confirmImport();
   assert.match(imports.at(-1).sql, /E'0003', E'', NULL/);
   const book = new ExcelJS.Workbook(); book.addWorksheet('Empty'); const sheet = book.addWorksheet('Data'); sheet.addRow(['id', 'note', 'payload']); sheet.addRow(['0004', 'xlsx', null]);
   await choose('xlsx', 'source.xlsx', Buffer.from(await book.xlsx.writeBuffer()));
   await page.locator('[data-sheet-label]').waitFor();
   await chooseAppSelect(page.locator('[data-sheet]'), '1');
+  await acknowledgeLeadingZero();
   await until(() => apply().isEnabled());
   await page.setViewportSize({ width: 1060, height: 680 });
   await page.screenshot({ path: resolve(evidence, 'xlsx-min-window.png') });
@@ -121,17 +135,26 @@ try {
   await page.locator('#beginTransaction').click();
   await page.locator('#commitTransaction').waitFor();
   await choose('json', 'transaction.json', '[{"id":"0008","note":"pending"}]');
+  await acknowledgeLeadingZero();
   await until(() => apply().isEnabled()); await confirmImport();
   assert.match(await page.locator('#toast').innerText(), /尚未提交事务/);
   assert.ok(await page.locator('#commitTransaction').isVisible());
   await page.locator('#commitTransaction').click();
   await page.locator('#beginTransaction').waitFor();
   const beforeSql = imports.length;
+  assert.equal(excelRequests.length, 1, 'small XLSX operations must reuse the loaded runtime');
+  await checkImportReader({
+    page, choose, screenshot: name => page.screenshot({ path: resolve(evidence, name + '.png'), animations: 'disabled' }),
+  });
+  assert.equal(imports.length, beforeSql, 'closing file readers must not write rows');
   await choose('sql', 'source.sql', 'INSERT INTO "public"."orders" ("id") VALUES (5);');
   await page.waitForFunction(() => document.querySelector('#sqlEditor .cm-content')?.textContent.includes('VALUES (5)'));
   assert.equal(imports.length, beforeSql, 'SQL imports must open a draft without executing');
   assert.equal(await page.locator('.query-tab.active .tab-label').innerText(), 'source.sql');
-  assert.equal(excelRequests.length, 1, 'later XLSX operations must reuse the loaded runtime');
+  assert.ok(dialogs.some(url => url.includes('/data-import-ui-')));
+  assert.ok(!dialogs.some(url => url.includes('/repair-ui-')));
+  await checkSqlFormatting(page);
+  assert.equal(imports.length,beforeSql,'formatting must never execute the draft');
   assert.deepEqual(errors, []);
   console.log('PASS: SQL/CSV/JSON/TXT/XLSX exports respect filters; native XLSX is valid; CSV mapping/cancel, lossless JSON, TXT NULL/empty, XLSX sheet selection, failure retention, target binding and SQL draft-only import.');
 } finally {

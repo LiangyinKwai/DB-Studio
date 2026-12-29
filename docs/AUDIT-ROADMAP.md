@@ -6,12 +6,14 @@
 
 - SQLite 手动事务按连接共享，断开时回滚。网格按主键和实际存储类型定位，写入时在保存点内检查影响行数。Rust 临时文件测试覆盖提交失败、取消和回滚，`scripts/verify-sqlite-workspace.mjs` 验证跨标签读取、复合主键、冲突处理和文件切换。
 - SQLite 的建表、改列和索引修改会在保存点内执行。导入会校验目标表定义和实际写入行数，试导入使用内存副本。`scripts/verify-sqlite-tools.mjs` 将浏览器请求通过私有管道传给仅测试时编译的 Rust 进程。可单独传入 `structure`、`transfer` 或 `batch`。
-- [智能导入与 SQL 修复](AI-CHANGE-PREVIEW.md) 支持自定义模型和发送前核对。SQLite 使用内存副本，MySQL 和 MariaDB 使用本机断网的临时 Docker 实例。`scripts/verify-sqlite-tools.mjs ai` 与 `sh scripts/verify-mysql-preview.sh all` 覆盖数据库与界面，两者还支持传入 `docker-ai` 单独验证真实模型。
+- [智能导入与 SQL 修复](AI-CHANGE-PREVIEW.md) 支持自定义模型和发送前核对。SQLite 使用内存副本，PostgreSQL、MySQL 和 MariaDB 使用本机断网的临时 Docker 实例。`node scripts/verify-sqlite-tools.mjs ai`、`sh scripts/verify-postgres-preview.sh all` 和 `sh scripts/verify-mysql-preview.sh all` 覆盖数据库与界面，均可传入 `docker-ai` 单独验证真实模型。
+- PostgreSQL 支持按连接启用 TLS、校验证书与主机名并使用自定义 CA。`sh scripts/verify-postgres-tls.sh all` 验证加密读写、取消、证书错误、预演与 UI。
+- PostgreSQL 预演按数据库、Schema 和权限核对复制范围。覆盖多版本排序规则、列级写入授权、十分钟确认过期、导入编号冲突预测、事务脚本、错误位置、外键级联写入明细和副本执行计划。可按需运行 `workload`、`lifetime` 和 `endurance` 检查容量、过期与并发。
 - `scripts/verify-mysql.sh` 在本机临时 Docker 容器运行 MySQL 8.4 真库测试，覆盖目录、DDL、事务、存储过程多结果集和只读限制。
-- MariaDB 使用现有 MySQL 协议驱动。`scripts/verify-mariadb.sh` 在临时容器内验证基本读写。后续应扩展到更多服务端版本、TLS、存储过程和 DDL 往返测试。
+- MariaDB 使用现有 MySQL 协议驱动。`scripts/verify-mariadb.sh` 在临时容器内验证基本读写、手动事务保护和断开回滚。后续应扩展到更多服务端版本、TLS、存储过程和 DDL 往返测试。
 - 连接配置按进程串行修改，在同一目录写入临时文件并同步后原子替换。持久化文件与系统钥匙串仍是独立操作。
 - 数据表按完整主键排序分页。无主键表和并发增删仍受 LIMIT/OFFSET 限制。对象树已覆盖快速展开后立即搜索的回归场景。
-- MySQL 与 MariaDB 的操作锁按数据库隔离，空闲后回收。PostgreSQL 复制表测试会分别核对每个序列与列的归属。
+- PostgreSQL、MySQL 与 MariaDB 的操作锁按数据库隔离，空闲后回收。编辑或删除连接前会核对所有数据库的手动事务，断开连接时同时撤销该连接的复制授权和导入确认。PostgreSQL 复制表测试会分别核对每个序列与列的归属。
 
 ## 历史审查
 

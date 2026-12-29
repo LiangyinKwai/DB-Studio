@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { chromium } from './playwright-import.mjs';
+import { launchDatabaseBrowser } from './playwright-import.mjs';
 const evidence = resolve('output/playwright/app-selects'); mkdirSync(evidence, { recursive: true });
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 const page = await browser.newPage({ viewport: { width: 900, height: 650 } });
 const css = ['styles', 'themes', 'workspace', 'redis-workspace', 'app-select'].map(name => readFileSync(`src/${name}.css`, 'utf8')).join('\n');
-const source = readFileSync('src/app-select.js', 'utf8').replace('export function', 'function');
+const source = readFileSync('src/app-select.js', 'utf8').replaceAll('export function', 'function');
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 try {
   await page.setContent(`<style>${css}</style><body data-theme="dark"><dialog open style="top:80px"><h2>连接分组</h2><label>环境<select id="sample"><option value="">未分组</option><option value="prod">生产环境</option><option value="test">测试环境</option><option value="disabled" disabled>暂不可用</option><option value="literal">&lt;img src=x&gt;</option></select></label><button id="after">完成</button></dialog></body>`);
@@ -14,6 +14,14 @@ try {
   const trigger = page.locator('[data-select-id=sample]'), panel = page.locator('.app-select-panel');
   await trigger.click(); await panel.locator('input').fill('生产');
   assert.equal(await panel.getByRole('option').count(), 1);
+  await page.evaluate(() => {
+    const previous = document.createElement('dialog');
+    document.body.append(previous);
+    previous.dispatchEvent(new Event('close'));
+    previous.dispatchEvent(new Event('scroll'));
+    previous.remove();
+  });
+  assert.equal(await panel.count(), 1, 'unrelated close or scrolling cannot dismiss this dropdown');
   assert.equal(await page.locator('#sample').inputValue(), '');
   await panel.locator('input').press('Escape');
   assert.equal(await panel.count(), 0); assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
@@ -33,6 +41,69 @@ try {
   await page.screenshot({ path: resolve(evidence, 'dropdown-light.png') });
   await panel.locator('input').fill('个人'); await panel.locator('input').press('Enter');
   assert.equal(await page.locator('#sample').inputValue(), 'personal');
+  await page.evaluate(() => {
+    const select = document.querySelector('#sample');
+    for (let i = 0; i < 120; i++) select.add(new Option('选项 ' + i, String(i)));
+  });
+  await trigger.click();
+  await panel.locator('input').press('End');
+  assert.ok(await panel.locator('.app-select-options').evaluate(list => list.scrollTop > 0));
+  await page.locator('dialog').dispatchEvent('scroll');
+  assert.equal(await panel.count(), 1, 'a delayed scroll event must not dismiss a newly opened picker');
+  await trigger.evaluate(button => { button.style.transform = 'translateY(-30px)'; });
+  await page.locator('dialog').dispatchEvent('scroll');
+  assert.equal(await panel.count(), 0, 'a moving anchor closes a floating panel');
+  await page.evaluate(() => {
+    const choices = Array.from({length:1600},(_,i) =>
+      ['item_' + i, (i % 5 ? '列名' : '较长的字段名'.repeat(12)) + i]);
+    const attach = createSelectCatalog(choices);
+    const shared = document.createElement('select');
+    shared.id = 'wide';
+    shared.add(new Option('跳过此列',''));
+    attach(shared, 'item_1500');
+    document.querySelector('dialog').prepend(shared);
+  });
+  const wide = page.locator('#wide'), menu = page.locator('[data-select-id=wide]');
+  const input = panel.locator('input');
+  const checkActive = async value => {
+    // Check after the browser has resolved lazy layout and wrapped labels.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.waitForFunction(value => {
+      const input = document.querySelector('.app-select-search');
+      const row = document.getElementById(input?.getAttribute('aria-activedescendant'));
+      if (!row || row.dataset.value !== value) return false;
+      const list = row.closest('[role=listbox]').getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      return rect.height > 0 && rect.top >= list.top - 1 && rect.bottom <= list.bottom + 1;
+    }, value, {timeout:3000});
+  };
+  await menu.click();
+  await checkActive('item_1500');
+  await input.press('Home');
+  await checkActive('');
+  await input.press('End');
+  await checkActive('item_1599');
+  await input.press('Enter');
+  assert.equal(await wide.inputValue(),'item_1599');
+  assert.equal(await wide.locator('option').count(),2);
+  await menu.press('ArrowDown');
+  await checkActive('item_1599');
+  await input.fill('列名1598');
+  await input.press('Enter');
+  assert.equal(await wide.inputValue(),'item_1598');
+  await wide.evaluate(select => { select.value = 'item_123'; });
+  assert.match(await menu.innerText(), /列名123/);
+  await menu.click();
+  await checkActive('item_123');
+  for (let i = 124; i <= 150; i++) await input.press('ArrowDown');
+  await checkActive('item_150');
+  await input.press('Home');
+  await input.press('Enter');
+  assert.equal(await wide.inputValue(),'');
+  assert.equal(await wide.locator('option').count(),1);
+  await trigger.click();
+  await page.locator('dialog').evaluate(dialog => dialog.close());
+  await panel.waitFor({ state:'detached' });
   assert.deepEqual(errors, []);
   console.log('PASS: searchable custom selects, keyboard choice, Escape, disabled options, dynamic options/value/disabled state, literal labels, dark and light themes.');
 } finally { await browser.close(); }

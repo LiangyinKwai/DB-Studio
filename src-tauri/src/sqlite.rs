@@ -896,6 +896,7 @@ fn catalog(db: &Connection, name: Option<&str>) -> Result<Vec<SchemaObject>> {
                 name: row.get(3).map_err(error)?,
                 ordinal_position: cid + 1,
                 data_type: row.get(4).map_err(error)?,
+                postgres_type_category: None,
                 nullable: !row.get::<_, bool>(5).map_err(error)?,
                 default_value: row.get(6).map_err(error)?,
                 primary_key: row.get::<_, i32>(7).map_err(error)? > 0,

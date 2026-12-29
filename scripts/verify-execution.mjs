@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, selectPostgresTarget } from "./playwright-import.mjs";
+import { launchDatabaseBrowser, editorText, selectPostgresTarget } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
 
 // Fixture data verifies visual states, not database runtime behavior.
@@ -40,17 +40,30 @@ const server = createServer((req, res) => {
   createReadStream(file).pipe(res);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const browser = await chromium.launch({ executablePath: process.env.DB_STUDIO_CHROME || undefined, headless: true });
+const browser = await launchDatabaseBrowser();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
 await context.addInitScript(() => {
   window.__DB_STUDIO_FIXTURE__ = true;
-  window.__TAURI__ = { core: { invoke: (...args) => window.__FIXTURE_INVOKE__(...args) } };
+  window.__TAURI__ = { core: { invoke: async (...args) => {
+    const result = await window.__FIXTURE_INVOKE__(...args);
+    if (args[0] === 'cancel_query' && window.holdStopReply) {
+      window.holdStopReply = false;
+      return new Promise(resolve => { window.releaseStopReply = () => resolve(false); });
+    }
+    return result;
+  } } };
 });
 let failureMessage = "";
 let copiedError = "";
 let mysqlContextUnavailable = false;
+let stopAttempts = 0;
 const mysqlDatabases = [{ name: "warehouse" }, { name: "archive" }];
 await context.exposeFunction("__FIXTURE_INVOKE__", async (command, args) => {
+  if (command === "cancel_query") {
+    // Simulate Stop preceding query registration, then a failed delivery.
+    if (++stopAttempts === 1) return false;
+    if (stopAttempts === 2) throw new Error("fixture cancellation unavailable");
+  }
   if (command === "write_clipboard_text") {
     copiedError = args.text;
     return;
@@ -344,8 +357,31 @@ try {
   await page.waitForFunction(() => !document.querySelector("#stopQuery").disabled);
   expect(await resultPane.isHidden(), "running a new query opened the output before its response");
   await page.locator("#stopQuery").click();
+  await page.locator("#toast").filter({hasText:"暂未停止"}).waitFor();
+  expect(await page.locator("#stopQuery").isEnabled(), "a premature Stop left the action disabled");
+  await page.locator("#stopQuery").click();
+  await page.locator("#toast").filter({hasText:"fixture cancellation unavailable"}).waitFor();
+  expect(await page.locator("#stopQuery").isEnabled(), "a failed Stop left the action disabled");
+  // The server may terminate the statement before the control socket
+  // reports its result. A late reply belongs to the old query only.
+  await page.evaluate(() => { window.holdStopReply = true; });
+  await page.locator("#stopQuery").click();
   await page.locator("#queryMessage").getByText("查询已取消", { exact: false }).waitFor();
   expect(await dataTab.isHidden(), "cancelled query showed an empty data tab");
+  await page.waitForFunction(() => typeof window.releaseStopReply === "function");
+  await editor.fill("SELECT /* fixture_delay */ 2;");
+  await page.locator("#runQuery").click();
+  await page.locator("#stopQuery:enabled").waitFor();
+  const stale = await page.evaluate(async () => {
+    window.releaseStopReply();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return document.querySelector("#toast").textContent;
+  });
+  expect(!/暂未停止|查询已结束/.test(stale), "late cancellation reply affected the next request");
+  await page.locator("#stopQuery").click();
+  await page.waitForFunction(() => !document.querySelector("#runQuery").disabled);
+  await page.locator("#queryMessage").getByText("查询已取消", { exact: false }).waitFor();
+  expect(stopAttempts === 4, "both active queries must be independently cancellable");
   await verifyQueryEditing(`UPDATE ONLY "reporting"."orders" SET "name" = E'updated' WHERE "id" IS NOT DISTINCT FROM E'42';`);
 
   const originalTabId = await page.locator(".query-tab.active").getAttribute("data-tab-id");
@@ -371,8 +407,9 @@ try {
   await page.locator(".mysql-database[data-database='warehouse']").waitFor();
   await page.locator("#addQueryTab").click();
   const mysqlTarget = page.locator("#querySchema");
+  const targetLabel = mysqlTarget.locator("#querySchemaLabel");
   await page.waitForFunction(() => !document.querySelector("#runQuery").disabled);
-  expect(await mysqlTarget.innerText() === "选择数据库", "a MySQL connection without a default only showed an inert status");
+  expect(await targetLabel.isVisible() && await targetLabel.textContent() === "选择数据库", "a MySQL connection without a default only showed an inert status");
   const mysqlRun = async text => {
     await editor.fill(text);
     await page.locator("#runQuery").click();
@@ -386,16 +423,16 @@ try {
   await page.getByRole("combobox", { name: "搜索数据库" }).fill("archive");
   await page.getByRole("option", { name: "archive" }).click();
   await page.waitForFunction(() => !document.querySelector("#runQuery").disabled);
-  expect(await editor.innerText() === "SELECT 1;" && await page.locator("#resultGrid").isHidden(), "changing database lost SQL or retained old results");
+  expect(await editorText(editor) === "SELECT 1;" && await page.locator("#resultGrid").isHidden(), "changing database lost SQL or retained old results");
   await mysqlRun("SELECT 42;");
   expect(fixture.callsFor("execute_query").at(-1).args.request.database === "archive", "selected MySQL database was not used");
   const archiveTabId = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   const savedDatabase = await page.evaluate(id => JSON.parse(localStorage.getItem("db-studio.workspace-tabs.v2")).find(tab => tab.id === id)?.database, archiveTabId);
   expect(savedDatabase === "archive", "selected MySQL database was not persisted");
   await page.locator("#addQueryTab").click();
-  expect(await mysqlTarget.innerText() === "archive", "new query lost the current database on the same MySQL connection");
+  expect(await targetLabel.isVisible() && await targetLabel.textContent() === "archive", "new query lost the current database on the same MySQL connection");
   await page.locator(".mysql-database[data-database='warehouse'] > summary .tree-label").click();
-  expect(await mysqlTarget.innerText() === "archive", "selecting a tree database silently changed an existing tab");
+  expect(await targetLabel.isVisible() && await targetLabel.textContent() === "archive", "selecting a tree database silently changed an existing tab");
   mysqlContextUnavailable = true;
   await page.locator("#addQueryTab").click();
   const targetFeedback = page.locator("#queryTargetDetail");

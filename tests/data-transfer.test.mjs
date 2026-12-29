@@ -67,6 +67,43 @@ test('XLSX supports sheet selection and cached formula results without executing
   await assert.rejects(readTransferFile({ ...input, arrayBuffer: async () => missing }, { sheet: 1 }), /缓存结果/);
 });
 
+test('sparse XLSX keeps row numbers, empty cells, cached zero and false, and merged values', async () => {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('Data');
+  sheet.addRow(['id', 'count', 'repeated', 'checked', 'note']);
+  sheet.getCell('A2').value = '90071992547409930';
+  sheet.getCell('B2').value = { formula: '2-2', result: 0 };
+  sheet.mergeCells('B2:C2');
+  sheet.getCell('D2').value = { formula: '2=1', result: false };
+  sheet.getCell('E4').value = '末列';
+  const read = async () => readTransferFile({ name: 'table.xlsx', arrayBuffer: () => book.xlsx.writeBuffer() });
+  assert.deepEqual((await read()).rows, [
+    ['90071992547409930', 0, 0, false, null],
+    [null, null, null, null, null],
+    [null, null, null, null, '末列'],
+  ]);
+  sheet.getCell('A4').value = 9007199254740992;
+  await assert.rejects(read(), /A4.*精度/);
+  sheet.getCell('A4').value = { formula: '1+2' };
+  await assert.rejects(read(), /A4.*缓存结果/);
+});
+
+test('sparse XLSX enforces full sheet dimensions before expanding rows', async () => {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('Sparse');
+  sheet.addRow(['id']);
+  sheet.getCell('A10001').value = 10000;
+  const read = () => readTransferFile({ name: 'table.xlsx', arrayBuffer: () => book.xlsx.writeBuffer() });
+  const result = await read();
+  assert.equal(result.rows.length, 10000);
+  assert.deepEqual(result.rows.at(-1), [10000]);
+  sheet.getRow(2).getCell(513).value = 'too wide';
+  assert.match((await read()).error, /512/);
+  const tall = book.addWorksheet('Tall');
+  tall.getCell('A10002').value = 'too tall';
+  assert.match((await readTransferFile({ name: 'table.xlsx', arrayBuffer: () => book.xlsx.writeBuffer() }, { sheet: 1 })).error, /10000/);
+});
+
 test('field mapping validates duplicates, missing required fields, JSON and nullability before writes', () => {
   assert.deepEqual(autoMapColumns(['ID', 'note', 'unknown'], table.columns), ['id', 'note', '']);
   assert.throws(() => buildImportSql(data, ['', 'note', 'value'], table), /必填字段.*id/);
@@ -121,4 +158,71 @@ test('malformed and oversized files are rejected rather than truncated', async (
   assert.throws(() => decodeJson('[1,2]'), /对象数组/);
   assert.throws(() => decodeJson('{"columns":["id"],"rows":[[1,2]]}'), /列数/);
   await assert.rejects(createExport({ columns: ['value'], rows: [['a'.repeat(32768)]] }, 'xlsx'), /32767/);
+});
+
+test('delimited values retain adjacent quotes, empty last fields, CR, LF and separator characters', () => {
+  const cases = ['"', '""', ' a ', 'a""""b', '', '💎', '𝕦', '\t,;', '终\r\n下一行', '\n', '\r', null, '\\N'];
+  for (const separator of ['\t', ',', ';']) {
+    const source = { columns: ['a', 'b', 'c'], rows: cases.flatMap(x => cases.map(y => [x, y, ''])) };
+    const text = encodeDelimited(source, separator);
+    assert.deepEqual(decodeDelimited('\ufeff' + text + '\r\n', separator), source);
+    assert.deepEqual(decodeDelimited(text, separator), source);
+  }
+  for (const invalid of ['a\n""q', 'a\n"""', 'a\n"""a', 'a\nb"c', 'a\n"a" ', 'a\n"a"\t']) {
+    assert.throws(() => decodeDelimited(invalid), /引号/);
+  }
+});
+
+test('malformed input is rejected before replacing invalid bytes or unpaired UTF-16 surrogates', async () => {
+  const bytes = new Uint8Array([0x69, 0x64, 10, 0xf0, 0x9f, 0xa6]);
+  for (const format of ['csv', 'json', 'txt', 'sql']) {
+    await assert.rejects(readTransferFile(new Blob([bytes]), { format }), /UTF-8/);
+  }
+  const input = new Blob(['\ufeffid,note\n1,🧭\r\n2,\ufeff文本']);
+  assert.deepEqual((await readTransferFile(input, { format: 'csv' })).rows, [['1','🧭'], ['2','\ufeff文本']]);
+  for (const driver of ['postgres', 'mysql', 'sqlite']) {
+    const target = { ...table, schema: 'main' };
+    const invalid = decodeJson('[{"id":"1","note":"\\ud800"}]');
+    assert.throws(() => buildImportSql(invalid, invalid.columns, target, driver), /Unicode/);
+    const valid = { columns: ['id', 'note'], rows: [['1', '\ufeff🧭']] };
+    const sql = buildImportSql(valid, valid.columns, target, driver);
+    assert.ok(sql.includes(driver === 'mysql' ? 'efbbbff09fa7ad' : '\ufeff🧭'));
+  }
+});
+
+test('typed validation identifies the original cell even with repeated headers or missing JSON values', () => {
+  const source = { columns: ['name', 'name', 'id'], rows: [['one', '二', '1'], ['two', null, '2']] };
+  const target = { ...table, schema: 'main', columns: [{ name: 'id', dataType: 'text', nullable: false }] };
+  for (const driver of ['postgres', 'mysql', 'sqlite']) {
+    for (const value of [undefined, null]) {
+      source.rows[1][1] = value;
+      assert.throws(() => buildImportSql(source, ['', 'id', ''], target, driver), error => {
+        assert.equal(error.row, 2);
+        assert.equal(error.column, 1);
+        assert.doesNotMatch(error.message, /two/);
+        return true;
+      });
+    }
+  }
+});
+
+test('SQL size limit includes multibyte names, delimiters and final semicolon and stops at the first oversized row', () => {
+  const target = { ...table, name: '订单', schema: 'main', columns: [{ name: '名称', dataType: 'text' }] };
+  const source = { columns: ['名称'], rows: [['🧭'], ['']] };
+  const sql = driver => buildImportSql(source, source.columns, target, driver);
+  const limit = 8 * 1024 * 1024;
+  for (const driver of ['postgres', 'sqlite', 'mysql']) {
+    source.rows = [['🧭'], ['']];
+    const room = limit - Buffer.byteLength(sql(driver));
+    const length = driver === 'mysql' ? Math.floor(room / 2) : room;
+    source.rows[1][0] = 'a'.repeat(length);
+    const output = sql(driver);
+    assert.equal(Buffer.byteLength(output), limit - (driver === 'mysql' ? room % 2 : 0));
+    if (driver === 'mysql') assert.ok(output.includes('61'.repeat(4000)));
+    source.rows[1][0] += 'a';
+    const unseen = [''];
+    Object.defineProperty(unseen, 0, { get() { throw Error('unexpected lookup after size limit'); } });
+    source.rows.push(unseen);
+    assert.throws(() => sql(driver), /8 MiB/);
+  }
 });

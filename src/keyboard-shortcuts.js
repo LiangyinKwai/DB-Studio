@@ -17,3 +17,21 @@ export function canHandleGlobalShortcut(target) {
   const tagName = String(target.tagName || "").toUpperCase();
   return !textInputTags.has(tagName);
 }
+
+// macOS WebKit can skip buttons and checkboxes in its default Tab sequence.
+// Give native controls an explicit place in DOM order. Keep disabled controls,
+// initial focus, roving tabindex and the editor's own keyboard handling intact.
+export function initKeyboardNavigation(root = document) {
+  const include = container => {
+    for (const control of container.querySelectorAll("button:not([tabindex]),input:is([type=checkbox],[type=radio]):not([tabindex])")) {
+      if (!control.closest('[aria-hidden="true"]')) control.tabIndex = 0;
+    }
+  };
+  for (const toolbar of root.querySelectorAll("#queryToolbar, #tableToolbar")) include(toolbar);
+  // Dialog actions are also inserted after opening, e.g. a paged field list.
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    const dialog = event.target.closest?.("dialog[open]");
+    if (dialog) include(dialog);
+  }, true);
+}

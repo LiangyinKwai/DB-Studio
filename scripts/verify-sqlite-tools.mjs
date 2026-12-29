@@ -1,4 +1,4 @@
-import { chromium } from './playwright-import.mjs';
+import { launchDatabaseBrowser } from './playwright-import.mjs';
 import { exerciseDatabase } from './fixtures/database-bridge.mjs';
 
 const flows = {
@@ -20,7 +20,7 @@ async function exercise(browser, flow) {
     },
   });
 }
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 try {
   const requested = process.argv.slice(2);
   for (const flow of requested.length ? requested : Object.keys(flows).filter(flow => flow !== 'docker-ai')) await exercise(browser, flow);

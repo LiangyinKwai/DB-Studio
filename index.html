@@ -346,7 +346,7 @@
           <button class="icon-btn" id="closeConnection" aria-label="关闭连接设置" type="button">×</button>
         </div>
         <div class="connection-form">
-          <label
+          <label class="connection-name"
             >连接名称<input
               id="connectionName"
               required
@@ -403,12 +403,19 @@
                 value="5432"
             /></label>
           </div>
-          <label class="connection-tls-field" id="connectionTlsField"
-            ><span><input id="connectionTls" type="checkbox" /> <span id="connectionTlsLabel">使用 TLS</span></span></label
-          >
-          <label class="connection-tls-field" id="connectionCaField"
-            >自定义 CA（可选）<span class="connection-ca-row"><input id="connectionCaPath" placeholder="使用系统信任库" readonly /><button class="secondary-btn" id="chooseConnectionCa" type="button">选择</button><button class="icon-btn" id="clearConnectionCa" type="button" title="清除自定义 CA">×</button></span></label
-          >
+          <label class="connection-tls-field" id="connectionTlsField">
+            <input id="connectionTls" type="checkbox" />
+            <span id="connectionTlsLabel">使用 TLS</span>
+            <small id="connectionTlsMode" hidden>verify-full</small>
+          </label>
+          <div class="connection-tls-field" id="connectionCaField" hidden>
+            <label for="connectionCaPath">CA 证书（可选）</label>
+            <span class="connection-ca-row">
+              <input id="connectionCaPath" placeholder="使用系统信任库" readonly />
+              <button class="secondary-btn" id="chooseConnectionCa" type="button">选择证书…</button>
+              <button class="icon-btn" id="clearConnectionCa" type="button" title="清除自定义 CA" aria-label="清除自定义 CA">×</button>
+            </span>
+          </div>
           <div class="form-grid">
             <label id="connectionDatabaseField"
               ><span id="connectionDatabaseLabel">数据库</span><input

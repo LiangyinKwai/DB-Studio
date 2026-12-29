@@ -1,3 +1,4 @@
+mod models;
 use super::*;
 use std::fs;
 
@@ -230,7 +231,7 @@ fn repair_dialects_are_allowlisted_and_sqlite_payloads_stay_compatible() {
         let mut message = original.clone();
         message["dialect"] = json!(dialect);
         let parsed = serde_json::from_value::<Input>(message.clone());
-        if matches!(dialect, "mysql" | "mariadb") {
+        if matches!(dialect, "mysql" | "mariadb" | "postgres") {
             let input = parsed.unwrap();
             input.validate().unwrap();
             assert_eq!(serde_json::to_value(input).unwrap(), message);

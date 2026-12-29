@@ -25,6 +25,7 @@ import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/s
 import {
   Decoration,
   EditorView,
+  WidgetType,
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -33,7 +34,7 @@ import {
   lineNumbers,
   placeholder,
 } from "@codemirror/view";
-import { format as formatSqlText } from "sql-formatter";
+import { createSqlFormatter } from "./sql-format.js";
 import { ResultGrid, formatCellValue, formatClipboardRows } from "./result-grid.js";
 import {
   historyConnectionId,
@@ -45,7 +46,7 @@ import {
 } from "./query-history.js";
 import { resolveSaveOutcome } from "./save-outcome.js";
 import { isQueryCancellation } from "./query-status.js";
-import { canHandleGlobalShortcut } from "./keyboard-shortcuts.js";
+import { canHandleGlobalShortcut, initKeyboardNavigation } from "./keyboard-shortcuts.js";
 import { isCurrentConnectionRequest } from "./request-state.js";
 import { initWorkspaceLayout } from "./workspace-layout.js";
 import { buildCompletionSchema, catalogCompletionSource, matchingColumns, sqlCompletionNamespaces, objectMatchesSearch, queryStructureObjects } from "./sql-catalog.js";
@@ -77,12 +78,9 @@ import { tablePageSql, browseFilterSql, refreshedFilters } from "./browse-filter
 import { writeClipboardText } from "./clipboard.js";
 import { buildCopiedRowsSql, createExport, readTransferFile } from "./data-transfer.js";
 import { mountRowInputShortcuts, readRowInput } from "./row-input.js";
-import { openDataImport } from "./data-import-ui.js";
 import { icon as aiIcon } from "./ai/dialog.js";
-import { openAiSettings } from "./ai/settings.js";
-import { openRepair } from "./ai/repair-ui.js";
-import { openMysqlPreview } from "./ai/mysql-preview.js";
-import { canRepair, mysqlRepairableFailure } from "./ai/repair.js";
+import { characterCount, postgresErrorRange } from "./sql-position.js";
+import { canRepair, mysqlRepairableFailure, postgresFailureHint, postgresRepairableFailure } from "./ai/repair.js";
 import { postgresIcon, redisIcon } from "./driver-icons.js";
 import { mysqlIcon } from "./mysql-icon.js";
 import { mysqlColumns, mysqlDdlTargets, mysqlSqlModeExpectation } from "./mysql-ddl.js";
@@ -117,6 +115,14 @@ const refs = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((node) => [node.id, node]),
 );
 const cellReader = createValueReader(refs.cellJsonPreview, { label: '单元格内容阅读器', onSearchChange: open => refs.cellFind.setAttribute('aria-pressed', String(open)) });
+class SqlErrorPoint extends WidgetType {
+  toDOM() {
+    const marker = document.createElement("span");
+    marker.className = "sql-error-point";
+    marker.setAttribute("aria-hidden", "true");
+    return marker;
+  }
+}
 const markFailedStatement = StateEffect.define();
 const failedStatementMark = StateField.define({
   create: () => Decoration.none,
@@ -125,7 +131,12 @@ const failedStatementMark = StateField.define({
     for (const effect of transaction.effects) {
       if (effect.is(markFailedStatement)) {
         const range = effect.value;
-        mark = range ? Decoration.set([Decoration.mark({ class: "sql-failed-statement" }).range(range.from, range.to)]) : Decoration.none;
+        if (!range) mark = Decoration.none;
+        else if (range.from === range.to) {
+          mark = Decoration.set([Decoration.widget({ widget: new SqlErrorPoint() }).range(range.from)]);
+        } else {
+          mark = Decoration.set([Decoration.mark({ class: "sql-failed-statement" }).range(range.from, range.to)]);
+        }
       }
     }
     return mark;
@@ -904,8 +915,14 @@ async function call(command, args) {
 const ai = action => call("ai_request", { action });
 
 async function configureAi() {
-  const result = await openAiSettings(ai);
-  if (result) showToast(result.warning || (result.config.enabled ? "已启用模型建议，每次发送前仍需确认" : "模型设置已保存，AI 建议已关闭"), result.warning ? "error" : "info");
+  try {
+    const { openAiSettings } = await import("./ai/settings.js");
+    if (document.querySelector(".ai-settings[open]")) return;
+    const result = await openAiSettings(ai);
+    if (result) showToast(result.warning || (result.config.enabled ? "已启用模型建议，每次发送前仍需确认" : "模型设置已保存，AI 建议已关闭"), result.warning ? "error" : "info");
+  } catch (error) {
+    showToast(`无法打开模型设置 · ${errorText(error)}`, "error");
+  }
 }
 
 function readActiveTabId() {
@@ -1149,9 +1166,14 @@ function makeEditorState(tab) {
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
+          sqlFormatter.documentChanged();
           const currentTab = activeTab();
           if (!currentTab) return;
           currentTab.sql = update.state.doc.toString();
+          if (currentTab.executionSummary?.failure?.issue) {
+            delete currentTab.executionSummary.failure.issue;
+            refs.executionSummaryRows.querySelector(".kb-locate")?.remove();
+          }
           if (currentTab.executionSummary?.failure?.repair) {
             delete currentTab.executionSummary.failure.repair;
             refs.executionSummaryRows.querySelector(".kb-fix")?.remove();
@@ -1210,8 +1232,8 @@ function updateCursor(editorState = state.editor?.state) {
   const line = editorState.doc.lineAt(head);
   const selection = editorState.sliceDoc(from, to);
   const lineCount = editorState.doc.lineAt(Math.max(from, to - 1)).number - editorState.doc.lineAt(from).number + 1;
-  refs.cursorPosition.textContent = `Ln ${line.number}, Col ${head - line.from + 1}` +
-    (selection ? ` · 已选 ${selection.length} 字符${lineCount > 1 ? ` / ${lineCount} 行` : ""}` : "");
+  refs.cursorPosition.textContent = `Ln ${line.number}, Col ${characterCount(editorState.sliceDoc(line.from, head)) + 1}` +
+    (selection ? ` · 已选 ${characterCount(selection)} 字符${lineCount > 1 ? ` / ${lineCount} 行` : ""}` : "");
   updateRunButton(activeExecutionTab(), Boolean(selection.trim()));
   refs.runQuery.title = selection.trim() ? "仅执行选中的 SQL（⌘ Enter）" : "执行编辑器中的全部 SQL（⌘ Enter）";
 }
@@ -1229,6 +1251,10 @@ function setEditorValue(sqlText) {
     changes: { from: 0, to: state.editor.state.doc.length, insert: sqlText },
   });
 }
+
+const sqlFormatter = createSqlFormatter({
+  button: refs.formatQuery, editor: () => state.editor, activeTab: activeExecutionTab, driverForTab, notify: showToast,
+});
 
 const connectionGroups = createConnectionGroups({
   list: refs.connectionList, button: refs.manageConnectionGroups,
@@ -2710,12 +2736,12 @@ function renderTabs() {
   if (refs.beginTransaction) refs.beginTransaction.hidden = isRedis;
   if (refs.commitTransaction) refs.commitTransaction.hidden = isRedis;
   if (refs.rollbackTransaction) refs.rollbackTransaction.hidden = isRedis;
-  if (refs.formatQuery) refs.formatQuery.hidden = isConsole;
+  refs.formatQuery.hidden = isConsole;
+  sqlFormatter.sync();
   if (refs.importSql) refs.importSql.hidden = isConsole;
   if (refs.saveSql) refs.saveSql.hidden = isConsole;
   if (!tab) {
     renderWorkspaceMode(undefined);
-    if (refs.formatQuery) refs.formatQuery.disabled = true;
     if (refs.beginTransaction) refs.beginTransaction.disabled = true;
     if (refs.commitTransaction) refs.commitTransaction.disabled = true;
     if (refs.rollbackTransaction) refs.rollbackTransaction.disabled = true;
@@ -2726,10 +2752,6 @@ function renderTabs() {
   }
   refs.resultTab.disabled = refs.messageTab.disabled = false;
   refs.structureTab.disabled = !tab.connectionId || Boolean(tab.awaitingDatabase);
-  if (refs.formatQuery) {
-    refs.formatQuery.disabled = activeDriver === "redis";
-    refs.formatQuery.title = activeDriver === "redis" ? "Redis 命令不使用 SQL 格式化" : "格式化 SQL";
-  }
   renderWorkspaceMode(tab);
   const mode = tab?.mode === "write" ? "write" : "read";
   const database = tabDatabase(tab) || queryTargetData(tab)?.context?.database;
@@ -2751,7 +2773,7 @@ function renderTabs() {
   if (refs.rollbackTransaction) refs.rollbackTransaction.disabled = !txOpen || busy;
   const target = queryTargetData(tab);
   refs.runQuery.disabled = Boolean(busy || (!isRedis && (tab.awaitingDatabase || tab.awaitingSchema || target?.loading || target?.error || !tab?.connectionId)));
-  refs.stopQuery.disabled = !tab?.running;
+  refs.stopQuery.disabled = !tab?.running || Boolean(tab.cancelRequested);
 }
 // Objects with nothing to browse or run show one page, named for what it holds.
 const detailNouns = { function: "定义", procedure: "定义", sequence: "详情", event: "详情" };
@@ -3054,8 +3076,12 @@ function trimResultMemory(current) {
 }
 
 function previewIdentity(profile) {
-  return JSON.stringify([profile.driver, profile.provider, profile.host, profile.port,
-    profile.user, profile.database, profile.tls, profile.sqlitePath]);
+  if (profile.driver === "sqlite") return JSON.stringify(["sqlite", profile.sqlitePath]);
+  const postgres = profile.driver === "postgres";
+  const tls = Boolean(profile.tls || (postgres && profile.sslMode?.toLowerCase() === "verify-full"));
+  const ca = tls ? (postgres ? profile.postgresCaCertPath : profile.redisCaCertPath) : null;
+  return JSON.stringify([profile.provider || profile.driver, profile.host, profile.port,
+    profile.user, profile.database, tls, ca]);
 }
 
 async function repairFailedSql(failure) {
@@ -3076,12 +3102,21 @@ async function repairFailedSql(failure) {
   if (!current()) return showToast("原语句或连接已改变，请重新执行以获取最新诊断", "error");
   const { from, to } = range;
   const failedSql = original.sliceString(from, to);
-  const mysql = isMysqlProtocol(dialect);
+  const postgres = dialect === 'postgres', docker = postgres || isMysqlProtocol(dialect);
   const context = { dialect, database };
-  if (mysql) {
+  const previewTarget = postgres ? { connectionId, database, schema } : { connectionId, database };
+  if (docker) {
     try {
-      const settings = await call("mysql_repair_context", { target: { connectionId, database } });
-      if (typeof settings.sqlMode !== 'string' || !isMysqlProtocol(settings.dialect)) throw Error("未返回 SQL 模式或方言");
+      guard();
+      const settings = await call(postgres ? "postgres_repair_context" : "mysql_repair_context", { target: previewTarget });
+      if (postgres) {
+        if (!settings.schema || settings.dialect !== 'postgres' || settings.sqlMode !== 'on' || (schema && schema !== settings.schema)) {
+          throw Error("当前 Schema 或字符串引号规则与原语句不符");
+        }
+        context.schema = previewTarget.schema = settings.schema;
+      } else if (typeof settings.sqlMode !== 'string' || !isMysqlProtocol(settings.dialect)) {
+        throw Error("未返回 SQL 模式或方言");
+      }
       context.sqlMode = settings.sqlMode;
       context.dialect = settings.dialect;
     } catch (error) {
@@ -3089,14 +3124,22 @@ async function repairFailedSql(failure) {
     }
     if (!current() || document.querySelector('.ai-repair[open]')) return;
   }
+  let modules;
+  try {
+    modules = await Promise.all([import("./ai/repair-ui.js"), import("./ai/docker-preview.js")]);
+  } catch (error) {
+    return showToast(`无法加载 SQL 修复 · ${errorText(error)}`, "error");
+  }
+  if (!current() || document.querySelector('.ai-repair[open]')) return;
+  const [{ openRepair }, { openDockerPreview }] = modules;
   openRepair({
     ai, original: failedSql, failure, current, context, manual: manual(), batch: sql !== failedSql,
-    loadObjects: () => call("get_schema_objects", { connectionId, database, schemaName: mysql ? database : "main" }),
+    loadObjects: () => call("get_schema_objects", { connectionId, database, schemaName: postgres ? context.schema : docker ? database : "main" }),
     preview: async (replacement, queryId, objects) => {
       guard();
       const patch = { from: from - offset, to: to - offset, sql: replacement };
-      if (mysql) return openMysqlPreview({
-        call, target: { connectionId, database }, guard, context, objects,
+      if (docker) return openDockerPreview({
+        call, target: previewTarget, guard, context, objects,
         scopeSql: sql.slice(0, patch.from) + replacement + sql.slice(patch.to),
         request: { task: 'repair', queryId, sql, patch: {
           ...patch, number: failure.number, transactionScript, readOnly, sqlMode: context.sqlMode,
@@ -3132,7 +3175,7 @@ function openExecutionDetails(trigger, sql, failure) {
   refs.executionDetailsTitle.textContent = failure
     ? failure.unknown ? "执行结果未知" : "执行失败"
     : "查看 SQL";
-  refs.executionDetailsTarget.textContent = failure?.target || "";
+  refs.executionDetailsTarget.textContent = [failure?.target, failure?.location].filter(Boolean).join(" · ");
   refs.executionDetailsTarget.hidden = !failure?.target;
   refs.executionDiagnostic.hidden = refs.copyExecutionError.hidden = !failure;
   refs.executionErrorMessage.textContent = failure?.detail || "";
@@ -3198,7 +3241,22 @@ function renderExecutionSummary(summary) {
     rows.append(row);
     row.insertCell().textContent = failure ? String(failure.number ?? "—") : String(index + 1);
     const previewOnly = !failure && sql.endsWith("…") && driverForTab() === "sqlite";
-    renderSummaryPreview(row.insertCell(), sql, previewOnly ? "查看片段" : "查看 SQL", button => openExecutionDetails(button, sql));
+    const sqlCell = row.insertCell();
+    renderSummaryPreview(sqlCell, sql, previewOnly ? "查看片段" : "查看 SQL", button => openExecutionDetails(button, sql));
+    if (failure?.issue) {
+      const locate = document.createElement("button");
+      locate.className = "kb-locate";
+      locate.type = "button";
+      locate.textContent = "定位";
+      locate.title = `定位错误 · ${failure.location}`;
+      locate.setAttribute("aria-label", locate.title);
+      locate.addEventListener("click", () => {
+        const tab = activeExecutionTab();
+        if (!failure.issue || tab?.executionSummary?.failure !== failure) return;
+        revealFailedStatement(tab, failure.issue);
+      });
+      sqlCell.firstElementChild.append(locate);
+    }
     row.insertCell().textContent = `${Number(elapsed_ms).toFixed(1)} ms`;
     const status = row.insertCell();
     if (failure) {
@@ -3208,7 +3266,9 @@ function renderExecutionSummary(summary) {
       const diagnostic = failure.number == null ? failure.message
         : failure.message.replace(/^第 \d+ 条 (?:MySQL )?SQL 执行失败(?:[:：]\s*(?:Server error:\s*)?)?/u, "");
       const detail = row.insertCell();
-      renderSummaryPreview(detail, diagnostic, "详情", button => openExecutionDetails(button, sql, failure));
+      const hint = failure.issue && postgresFailureHint(failure.message, sql, failure.issue.offset);
+      renderSummaryPreview(detail, hint || diagnostic, "详情", button => openExecutionDetails(button, sql, failure));
+      if (hint) detail.querySelector(".selectable-text").title = failure.message;
       if (failure.repair) {
         const fix = document.createElement("button");
         fix.className = "kb-link kb-fix";
@@ -3391,7 +3451,7 @@ function renderOutput() {
       ? `${source} · 查询已取消`
     : tab.error
       ? tab.executionSummary?.failure
-        ? `${tab.executionSummary.failure.unknown ? "执行结果未知" : "执行失败"}${tab.executionSummary.failure.line ? ` · 第 ${tab.executionSummary.failure.line} 行` : ""}${tab.executionSummary.failure.rollback ? ` · ${tab.executionSummary.failure.rollback}` : ""} · ${summary ? `${summary.elapsedMs.toFixed(1)} ms` : "查看摘要"}`
+        ? `${tab.executionSummary.failure.unknown ? "执行结果未知" : "执行失败"}${tab.executionSummary.failure.location ? ` · ${tab.executionSummary.failure.location}` : ""}${tab.executionSummary.failure.rollback ? ` · ${tab.executionSummary.failure.rollback}` : ""} · ${summary ? `${summary.elapsedMs.toFixed(1)} ms` : "查看摘要"}`
         : `${source} · 查询失败，查看消息`
       : summary
         ? `${summary.count} 条语句 · ${Number(summary.elapsedMs || 0).toFixed(1)} ms${summary.outcome ? ` · ${summary.outcome}` : ""}`
@@ -5355,8 +5415,9 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     showToast(tab.mode !== "write" ? "请先在标签菜单关闭只读模式" : "请先提交或回滚当前事务，再执行事务脚本", "error");
     return;
   }
-  const mysqlQuery = profile.driver === 'mysql' && !tab.browse;
-  const scriptDocument = (transactionScript || sqliteBatch || mysqlQuery) ? editorState.doc : null;
+  const repairableFailure = tab.browse ? null :
+    profile.driver === 'postgres' ? postgresRepairableFailure : profile.driver === 'mysql' ? mysqlRepairableFailure : null;
+  const scriptDocument = (transactionScript || sqliteBatch || repairableFailure) ? editorState.doc : null;
   const scriptOffset = scriptDocument
     ? (selected ? selection.from + rawSelection.length - rawSelection.trimStart().length
       : rawSql.length - rawSql.trimStart().length)
@@ -5481,7 +5542,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     if (flatCatalog(profile.driver) && (profile.driver === "sqlite" ? (payload.sqliteSchemaChanged ?? schemaDdl) : schemaDdl)) {
       if (profile.driver === "sqlite") {
         if (txOpen) state.sqliteSchemaTransactions.add(connectionId);
-        invalidateSqliteStructures(connectionId);
+        invalidateConnectionStructures(connectionId);
       }
       for (const object of profile.driver === "mysql" ? mysqlDdlTargets(sqlText, executionTarget.database) : []) {
         for (const item of state.tabs) {
@@ -5507,7 +5568,10 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   } catch (error) {
     const elapsedMs = performance.now() - started;
     const unknown = transactionOutcomeUnknown(error);
-    const cancelled = !unknown && (tab.cancelRequested || isQueryCancellation(error));
+    // A Stop can cross the server's final reply. PostgreSQL reports an
+    // acknowledged interruption explicitly. Preserve unrelated SQL errors.
+    const requested = tab.cancelRequested && (profile.driver || "postgres") !== "postgres";
+    const cancelled = !unknown && (requested || isQueryCancellation(error));
     tab.refreshing = false;
     tab.executionSummary = null;
     if (keepPreviousResult && previousResult?.executed) {
@@ -5538,22 +5602,37 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     }
     // Only single statements and explicit scripts with a confirmed rollback
     // can be rehearsed. A failed autocommit batch may have a committed prefix.
-    const mysqlFailure = mysqlQuery && !txOpen && !unknown && !cancelled && mysqlRepairableFailure(
+    const dockerFailure = repairableFailure && !txOpen && !unknown && !cancelled && repairableFailure(
       sqlText, errorText(error), { transactionScript, rollback: error?.rollback, count: executionInfo.count, readOnly: !writeMode },
     );
-    if (mysqlFailure && !transactionScript) {
+    if (dockerFailure && !transactionScript) {
       range = { from: scriptOffset, to: scriptOffset + sqlText.length };
     }
     if (!cancelled && isSqlQueryTab(tab)) {
+      const issueRange = profile.driver === "postgres" && scriptDocument && !unknown &&
+        postgresErrorRange(sqlText, error?.sqlOffset, scriptOffset, errorText(error));
+      let issue = null;
+      if (issueRange && issueRange.to <= scriptDocument.length &&
+          (!range || (issueRange.from >= range.from && issueRange.to <= range.to)) &&
+          scriptDocument.sliceString(scriptOffset, scriptOffset + sqlText.length) === sqlText &&
+          (!isActive() || state.editor.state.doc.eq(scriptDocument))) {
+        const line = scriptDocument.lineAt(issueRange.from);
+        issue = {
+          document: scriptDocument, range: issueRange, keepSelection: Boolean(selected),
+          offset: issueRange.from - (range?.from ?? scriptOffset),
+          line: line.number, column: characterCount(scriptDocument.sliceString(line.from, issueRange.from)) + 1,
+        };
+        tab.failedStatement = issue;
+      }
       tab.executionSummary = executionFailureSummary({
         sql: range ? scriptDocument.sliceString(range.from, range.to) : sqlText,
         number: range ? error?.statement?.number ?? 1 : executionInfo.count === 1 ? 1 : null,
         error, elapsedMs, target: targetDescription, unknown,
-        line: range ? scriptDocument.lineAt(range.from).number : null,
+        issue, line: issue?.line ?? (range ? scriptDocument.lineAt(range.from).number : null),
       });
-      const dialect = profile.provider || profile.driver;
+      const dialect = profile.driver === 'mysql' ? profile.provider || 'mysql' : profile.driver;
       const sqliteFailure = sqliteBatch && !/只读|事务控制|不允许|not authorized/i.test(errorText(error));
-      if ((sqliteFailure || mysqlFailure) && range && !unknown &&
+      if ((sqliteFailure || dockerFailure) && range && !unknown &&
           state.editor.state.doc.eq(scriptDocument) && canRepair(scriptDocument.sliceString(range.from, range.to), { dialect })) {
         tab.executionSummary.failure.repair = {
           document: scriptDocument, range, target: executionTarget, sql: sqlText, offset: scriptOffset,
@@ -5564,7 +5643,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
     }
     if (isActive()) {
       renderOutput();
-      if (range) revealFailedStatement(tab);
+      if (tab.failedStatement) revealFailedStatement(tab);
       if (!tab.executionSummary || unknown || tab.outputTab !== "message") {
         showToast(notification, cancelled ? "info" : "error");
       }
@@ -5580,14 +5659,15 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   }
 }
 
-function executionFailureSummary({ sql, number, error, elapsedMs, target, unknown, line = null }) {
+function executionFailureSummary({ sql, number, error, elapsedMs, target, unknown, line = null, issue = null }) {
   const message = errorText(error);
   const rollback = scriptRollbackLabels[error?.rollback];
   return {
     statements: [{ sql, elapsed_ms: error?.elapsedMs ?? elapsedMs }],
     elapsedMs,
     failure: {
-      number, line, rollback,
+      number, line, rollback, issue,
+      location: issue ? `第 ${line} 行，第 ${issue.column} 列` : line ? `第 ${line} 行` : "",
       target,
       message,
       unknown,
@@ -5612,8 +5692,7 @@ function scriptFailureRange(statement, document, offset, length) {
   return { from: offset + from, to: offset + to };
 }
 
-function revealFailedStatement(tab) {
-  const failure = tab.failedStatement;
+function revealFailedStatement(tab, failure = tab.failedStatement) {
   if (!failure) return;
   tab.failedStatement = null;
   const editor = state.editor;
@@ -5626,7 +5705,7 @@ function revealFailedStatement(tab) {
   });
 }
 
-function invalidateSqliteStructures(connectionId) {
+function invalidateConnectionStructures(connectionId) {
   for (const item of state.tabs) {
     if (item.connectionId !== connectionId || (!item.browse && !item.structureOnly)) continue;
     item.result.schemaChanged = true;
@@ -5641,7 +5720,7 @@ function invalidateSqliteStructures(connectionId) {
 
 function restoreSqliteCatalog(connectionId) {
   if (!state.sqliteSchemaTransactions.delete(connectionId)) return;
-  invalidateSqliteStructures(connectionId);
+  invalidateConnectionStructures(connectionId);
   state.queryTargets.delete(transactionKey(connectionId, "main"));
   const key = schemaKey("main", "main");
   state.treeSessions.get(connectionId)?.objectsBySchema.delete(key);
@@ -5744,7 +5823,7 @@ async function changeTransaction(action, { tab = activeTab(), database = tabData
     showToast(message);
   } catch (error) {
     const unknown = transactionOutcomeUnknown(error);
-    const transactionMissing = errorText(error).includes("[TX_MISSING]");
+    const transactionMissing = errorText(error).startsWith("[TX_MISSING]");
     if (transactionMissing) {
       invalidateTransactionResults(connectionId, database, unknown);
     }
@@ -6194,19 +6273,26 @@ async function readTableImport() {
       if (draft) { draft.mode = tab.mode; renderTabs(); renderOutput(); persistTabs(); showToast("SQL 已打开，请查看后执行"); }
       return;
     }
+    const [{ openDataImport }, { openDockerPreview }] = await Promise.all([
+      import("./data-import-ui.js"), import("./ai/docker-preview.js"),
+    ]);
+    if (activeExecutionTab() !== tab || document.querySelector('.data-import-dialog[open]')) return;
     guard();
     if (!tab.browse.detailsLoaded) throw new Error("请先加载表结构后再导入");
     const sqliteGuard = driver === "sqlite" ? sqliteTableGuard(tab.structure) : null;
     const connectionId = tab.connectionId, database = tabDatabase(tab), schema = tabSchema(tab);
     const txKey = transactionKey(connectionId, database);
-    const mysql = driver === 'mysql';
-    const canPreview = (sqliteGuard || mysql) && !state.transactionKeys.has(txKey);
-    const preview = canPreview ? async ({ sql, rowCount, rows, queryId, locate }) => {
+    const postgres = driver === 'postgres', docker = driver === 'mysql' || postgres;
+    const previewTarget = postgres ? { connectionId, database, schema } : { connectionId, database };
+    const supported = !postgres || tab.browse.kind === 'table';
+    const canPreview = (sqliteGuard || docker) && supported && !state.transactionKeys.has(txKey);
+    const preview = canPreview ? async ({ sql, rowCount, rows, queryId, locate, timeChecks }) => {
       guard();
       if (state.transactionKeys.has(txKey)) throw new Error("请在手动事务结束后重新试导入");
-      if (mysql) return openMysqlPreview({
-        call, target: { connectionId, database }, guard,
-        request: { task: locate ? 'inspect' : 'import', table: tab.browse.name, queryId, sql, rowCount },
+      if (docker) return openDockerPreview({
+        call, target: previewTarget, guard,
+        request: { task: locate ? 'inspect' : 'import', table: tab.browse.name, queryId, sql, rowCount,
+          ...(postgres && !locate && timeChecks?.length ? { timeChecks } : {}) },
       });
       try {
         return await call("preview_sqlite_import", { rows, request: {
@@ -6216,9 +6302,9 @@ async function readTableImport() {
       } catch (error) { throw new Error(errorText(error)); }
     } : null;
     openDataImport({ file, format, table: { ...tab.browse, definition: tab.structure?.definition, columns: tab.browse.columns.map(column => ({ ...column })) }, driver,
-      targetLabel: `${queryTargetDescription(tab)} / ${tab.browse.name}`,
+      targetLabel: queryTargetDescription(tab),
       ai: canPreview ? ai : null, onPreview: preview,
-      onDiscard: id => call("discard_mysql_preview", { id }).catch(() => {}),
+      onDiscard: id => call(postgres ? "discard_postgres_preview" : "discard_mysql_preview", { id }).catch(() => {}),
       cancelPreview: queryId => call("cancel_query", { queryId }).catch(() => {}),
       saveIssues: contents => call("save_text_file", { fileName: "import-issues.json", contents }),
       onApply: async ({ sql, rowCount, ticket }) => {
@@ -6228,17 +6314,16 @@ async function readTableImport() {
         tab.importing = true; tab.cellBatchSaving = {};
         renderTabs();
         try {
-          if (mysql && ticket) {
+          if (docker && ticket) {
             if (txOpen) throw Error("事务状态已改变，请重新试导入");
             const confirmation = { ticket, sql, table: tab.browse.name, rowCount };
-            const result = await call("apply_mysql_import", { target: { connectionId, database }, confirmation });
+            const result = await call(postgres ? "apply_postgres_import" : "apply_mysql_import", { target: previewTarget, confirmation });
             return { rowCount: result.row_count, txOpen: false };
           }
           const result = await call("execute_mutation", { request: { connectionId, database, schema, sql, queryId: makeId("data-import"), readOnly: false,
             ...(sqliteGuard ? { ...sqliteGuard, sqliteBatch: true, expectedTransaction: txOpen, expectedSqliteChanges: rowCount } : {}),
           } });
-          // Avoid persisting the whole source file in local SQL history.
-          if (!sqliteGuard && !mysql) recordHistory(sql, { connectionId, database, schema });
+          // Keep imported file contents out of SQL history for all engines.
           if (txOpen) tab.result.cellEditsInTransaction = true;
           return { rowCount: sqliteGuard ? rowCount : result.row_count ?? rowCount, txOpen };
         } catch (error) {
@@ -6248,7 +6333,7 @@ async function readTableImport() {
           throw error;
         } finally { tab.importing = false; tab.cellBatchSaving = null; renderTabs(); }
       },
-      onComplete: async outcome => {
+      onComplete: async (outcome, deferred) => {
         if (outcome.txOpen && driver !== "sqlite") {
           showToast(`已导入 ${outcome.rowCount} 行，尚未提交事务；提交或回滚后刷新查看`);
           return;
@@ -6258,7 +6343,7 @@ async function readTableImport() {
           try { await runQuery({ preserveResult: true }); if (tab.error) throw new Error(tab.message); }
           catch { refreshFailed = true; }
         }
-        showToast(`已导入 ${outcome.rowCount} 行${outcome.txOpen ? "，尚未提交事务" : ""}${refreshFailed ? "；刷新失败，请手动刷新，不要重复导入" : ""}`, refreshFailed ? "error" : "info");
+        showToast(`已导入 ${outcome.rowCount} 行${deferred ? `，另有 ${deferred} 行已另存待修正` : ""}${outcome.txOpen ? "，尚未提交事务" : ""}${refreshFailed ? "；刷新失败，请手动刷新，不要重复导入" : ""}`, refreshFailed ? "error" : "info");
       },
     });
   } catch (error) { showToast(`导入失败：${errorText(error)}`, "error"); }
@@ -6293,15 +6378,20 @@ function cellDestination(tab) {
     key: tab.redisKey, keyType: tab.redisType, redisDb: tab.redisKey != null ? redisTabDatabase(tab) : null,
   });
 }
-function transactionDidRollback(error, driver) {
-  return error?.rollback === "succeeded" || (errorText(error).includes("[TX_ROLLED_BACK]") && !errorText(error).includes("[TX_OUTCOME_UNKNOWN]"));
+function transactionDidRollback(error) {
+  // A database error may quote user values containing a control marker.
+  // Scripts report rollback separately. Legacy errors use leading tags.
+  if (error?.rollback) return error.rollback === "succeeded";
+  return /^(?:\[TX_MISSING\] )?\[TX_ROLLED_BACK\]/.test(errorText(error));
 }
 function transactionDidEnd(error) {
-  return transactionDidRollback(error) || errorText(error).includes("[TX_MISSING]");
+  return transactionDidRollback(error) || errorText(error).startsWith("[TX_MISSING]");
 }
 function transactionOutcomeUnknown(error) {
+  const message = errorText(error);
   return ["failed", "incomplete", "unconfirmed"].includes(error?.rollback) ||
-    /\[(?:TX_OUTCOME_UNKNOWN|PG_OUTCOME_UNKNOWN)\]/.test(errorText(error)) || (errorText(error).includes("[TX_MISSING]") && !transactionDidRollback(error));
+    /^\[(?:TX_OUTCOME_UNKNOWN|PG_OUTCOME_UNKNOWN)\]/.test(message) ||
+    (message.startsWith("[TX_MISSING]") && !transactionDidRollback(error));
 }
 function invalidateWriteResult(tab, result) {
   // This request used an isolated session. Only invalidate its original
@@ -6845,9 +6935,39 @@ function renderConnectionDriver() {
     item.setAttribute("aria-selected", String(item.dataset.driver === value));
   });
 }
+// TLS choices belong to a single driver and a single edit session.
+const connectionTransports = new Map();
+// Native dialogs may finish after another edit has already started.
+let connectionPickerRevision = 0;
+async function chooseConnectionFile(command, apply, prefix = "") {
+  const revision = ++connectionPickerRevision;
+  const current = () => revision === connectionPickerRevision && refs.connectionModal.open;
+  try {
+    const path = await call(command);
+    if (path && current()) {
+      apply(path);
+      showFeedback("");
+    }
+  } catch (error) {
+    if (current()) showFeedback(prefix + errorText(error), true);
+  }
+}
+function setConnectionCertificate(path) {
+  refs.connectionCaPath.value = path || "";
+  refs.connectionCaPath.title = path || "使用系统信任库";
+  refs.clearConnectionCa.hidden = !path;
+}
 function setConnectionDriver(value) {
   if (!refs.connectionDriver) return;
   if (value !== selectedConnectionDriver()) {
+    connectionPickerRevision++;
+    connectionTransports.set(selectedConnectionDriver(), {
+      tls: refs.connectionTls.checked, ca: refs.connectionCaPath.value,
+    });
+    const transport = connectionTransports.get(value);
+    refs.connectionTls.checked = Boolean(transport?.tls);
+    setConnectionCertificate(transport?.ca);
+    showFeedback("");
     refs.connectionDatabase.value = defaultConnectionDatabase(value);
     if (["", "localhost", "127.0.0.1"].includes(refs.connectionHost.value)) refs.connectionHost.value = value === "redis" ? "127.0.0.1" : "localhost";
     if (!refs.connectionUser.value || refs.connectionUser.dataset.defaultUser === "true") {
@@ -6887,7 +7007,8 @@ function updateConnectionFormForDriver() {
   refs.connectionHost.closest(".host-grid").hidden = local;
   refs.connectionDatabase.closest(".form-grid").hidden = local;
   refs.connectionPassword.closest("label").hidden = local;
-  const isTlsDriver = isRedis || isMysql;
+  const postgres = driver === "postgres";
+  const isTlsDriver = postgres || isRedis || isMysql;
   renderConnectionDriver();
   if (refs.connectionModal) refs.connectionModal.classList.toggle("redis-driver", isRedis);
   const eyebrow = refs.connectionModal?.querySelector(".eyebrow");
@@ -6907,11 +7028,12 @@ function updateConnectionFormForDriver() {
   }
   if (refs.connectionTlsField) refs.connectionTlsField.hidden = !isTlsDriver;
   if (refs.connectionTls) refs.connectionTls.disabled = !isTlsDriver;
-  if (refs.connectionTlsLabel) refs.connectionTlsLabel.textContent = isRedis ? "使用 TLS（rediss://）" : "使用 TLS";
-  if (refs.connectionCaField) refs.connectionCaField.hidden = !(isRedis && refs.connectionTls?.checked);
-  if (refs.connectionCaPath) refs.connectionCaPath.disabled = !isRedis || !refs.connectionTls?.checked;
-  if (refs.chooseConnectionCa) refs.chooseConnectionCa.disabled = !isRedis || !refs.connectionTls?.checked;
-  if (refs.clearConnectionCa) refs.clearConnectionCa.disabled = !isRedis || !refs.connectionTls?.checked;
+  refs.connectionTlsLabel.textContent = isRedis ? "使用 TLS（rediss://）"
+    : postgres ? "使用 TLS，验证证书和主机名" : "使用 TLS";
+  refs.connectionTlsMode.hidden = !postgres || !refs.connectionTls.checked;
+  const showCa = (postgres || isRedis) && refs.connectionTls.checked;
+  refs.connectionCaField.hidden = !showCa;
+  refs.connectionCaPath.disabled = refs.chooseConnectionCa.disabled = refs.clearConnectionCa.disabled = !showCa;
   refs.connectionHost?.removeAttribute("placeholder");
   const defaultPort = isRedis ? "6379" : isMysql ? "3306" : "5432";
   if (refs.connectionPort && (!refs.connectionPort.value || ["5432", "6379", "3306"].includes(refs.connectionPort.value)))
@@ -6923,11 +7045,16 @@ function updateConnectionFormForDriver() {
     ? "新建命令台使用此逻辑库。留空使用 DB 0。"
     : isMysql
       ? "密码存入系统钥匙串。连接后从对象树中选择数据库。"
+    : showCa ? refs.connectionCaPath.value
+      ? "仅信任所选 CA 证书。请保留原文件，连接时会重新读取。"
+      : "默认使用系统信任库。自建服务可选择 PEM 格式的 CA 证书。"
     : "密码存入系统钥匙串，连接配置保存在此设备。";
 }
 function profileFromForm() {
   const driver = selectedConnectionDriver();
   if (driver === "sqlite") return sqliteProfile(refs.connectionModal.dataset.editId || "", refs.connectionName.value.trim(), refs.sqliteFile.value);
+  const tls = Boolean(refs.connectionTls.checked);
+  const ca = tls && refs.connectionCaPath.value.trim() || null;
   const redisDbText = refs.connectionDatabase.value.trim();
   const redisDb = redisDbText === "" ? 0 : Number(redisDbText);
   return {
@@ -6938,10 +7065,11 @@ function profileFromForm() {
     port: Number(refs.connectionPort.value || (driver === "redis" ? 6379 : isMysqlProtocol(driver) ? 3306 : 5432)),
     database: refs.connectionDatabase.value.trim(),
     user: refs.connectionUser.value.trim(),
-    sslMode: "disable",
-    tls: (driver === "redis" || isMysqlProtocol(driver)) && Boolean(refs.connectionTls?.checked),
+    sslMode: driver === "postgres" && tls ? "verify-full" : "disable",
+    tls,
+    postgresCaCertPath: driver === "postgres" ? ca : null,
     redisDb: driver === "redis" ? redisDb : null,
-    redisCaCertPath: driver === "redis" ? (refs.connectionCaPath?.value.trim() || null) : null,
+    redisCaCertPath: driver === "redis" ? ca : null,
   };
 }
 function fillConnection(profile = null) {
@@ -6956,8 +7084,11 @@ function fillConnection(profile = null) {
   refs.connectionName.value = profile?.name || "";
   refs.connectionHost.value = profile?.host ?? "localhost";
   refs.connectionPort.value = profile?.port || (profile?.driver === "redis" ? 6379 : profile?.driver === "mysql" ? 3306 : 5432);
-  if (refs.connectionTls) refs.connectionTls.checked = Boolean(profile?.tls);
-  if (refs.connectionCaPath) refs.connectionCaPath.value = profile?.redisCaCertPath || "";
+  connectionPickerRevision++;
+  connectionTransports.clear();
+  const postgres = selectedConnectionDriver() === "postgres";
+  refs.connectionTls.checked = Boolean(profile?.tls) || (postgres && profile?.sslMode?.toLowerCase() === "verify-full");
+  setConnectionCertificate(postgres ? profile?.postgresCaCertPath : profile?.redisCaCertPath);
   refs.connectionDatabase.value = profile?.driver === "redis"
     ? String(profile?.redisDb ?? profile?.database ?? 0)
     : profile?.database || defaultConnectionDatabase(selectedConnectionDriver());
@@ -6983,7 +7114,10 @@ function validateConnectionForm() {
   return refs.connectionForm.reportValidity();
 }
 function setConnectionBusy(busy, action = "save") {
-  if (busy) state.connectionFormFocus = document.activeElement;
+  if (busy) {
+    connectionPickerRevision++;
+    state.connectionFormFocus = document.activeElement;
+  }
   state.modalBusy = busy;
   refs.connectionForm.setAttribute("aria-busy", String(busy));
   for (const control of refs.connectionForm.querySelectorAll("button, input")) {
@@ -7001,6 +7135,22 @@ function setConnectionBusy(busy, action = "save") {
     state.connectionFormFocus.focus({ preventScroll: true });
   }
 }
+function canChangeConnection(id, replaceTarget) {
+  if (!id) return true;
+  const transactions = [...state.transactionKeys].filter(key => key.startsWith(transactionKey(id)));
+  const tabs = state.tabs.filter(tab => tab.connectionId === id);
+  if (transactions.length) {
+    const names = transactions.map(key => key.slice(id.length + 1) || "默认数据库").join("、");
+    showFeedback(`请先提交或回滚以下数据库的手动事务，再修改或删除连接：${names}`, true);
+  } else if (state.disconnectingConnections.has(id) || tabs.some(tab =>
+    tab.running || tab.resolvingTarget || tab.confirming || tab.refreshing || tab.structureLoad ||
+    tab.changingTransaction || tab.cellSaving || tab.cellBatchSaving)) {
+    showFeedback("该连接有操作正在执行，请完成后再试", true);
+  } else if (replaceTarget && cellDraftsForTabs(tabs).length) {
+    showFeedback("请先保存或取消该连接的单元格修改，再切换目标或删除连接", true);
+  } else return true;
+  return false;
+}
 async function saveConnection(event) {
   event?.preventDefault();
   if (state.modalBusy || !validateConnectionForm()) return;
@@ -7009,32 +7159,27 @@ async function saveConnection(event) {
     showFeedback("Redis DB 必须是非负整数", true);
     return;
   }
-  const oldProfile = profile.driver === "sqlite" && state.profiles.find(item => item.id === profile.id);
-  const fileChanged = oldProfile && oldProfile.sqlitePath !== profile.sqlitePath;
-  if (oldProfile) {
-    const tabs = state.tabs.filter(tab => tab.connectionId === profile.id);
-    if (state.transactionKeys.has(transactionKey(profile.id, "main"))) return showFeedback("请先提交或回滚该连接的事务，再修改连接", true);
-    if (tabs.some(tab => tab.running || tab.resolvingTarget || tab.confirming || tab.refreshing || tab.structureLoad || cellWritePending(tab))) {
-      return showFeedback("该连接有操作正在执行，请完成后再修改连接", true);
-    }
-    if (fileChanged && cellDraftsForTabs(tabs).length) return showFeedback("切换文件前请先保存或取消该连接的单元格修改", true);
-  }
+  const oldProfile = state.profiles.find(item => item.id === profile.id);
+  const targetChanged = oldProfile && previewIdentity(oldProfile) !== previewIdentity(profile);
+  if (!canChangeConnection(profile.id, targetChanged)) return;
   setConnectionBusy(true);
   showFeedback("正在保存连接配置…");
   try {
     const saved = workspaceProfile(await call("save_connection", {
       request: { profile, password: profile.driver === "sqlite" ? "" : refs.connectionPassword.value },
     }));
-    if (fileChanged) {
-      invalidateSqliteStructures(saved.id);
+    if (targetChanged) {
+      invalidateConnectionStructures(saved.id);
       for (const tab of state.tabs) {
         if (tab.connectionId !== saved.id) continue;
-        // Keep SQL drafts, but never apply a result from one file to another.
+        // Keep SQL drafts without carrying rows or write access across targets.
         tab.mode = "read";
         tab.result = emptyResult();
         tab.gridState = null;
         tab.executionSummary = null;
-        tab.message = "SQLite 文件已切换。请核对执行位置并刷新数据。";
+        tab.failedStatement = null;
+        tab.message = saved.driver === "sqlite" ? "SQLite 文件已切换。请核对执行位置并刷新数据。"
+          : "连接目标已更改，已切换为只读。请核对执行位置并刷新数据。";
       }
     }
     state.connectionStatuses[saved.id] = "idle";
@@ -7076,7 +7221,8 @@ async function testConnection() {
     await call("test_connection", {
       request: { profile: profileFromForm(), password: selectedConnectionDriver() === "sqlite" ? "" : refs.connectionPassword.value },
     });
-    showFeedback("连接成功，可以保存并开始使用");
+    showFeedback(selectedConnectionDriver() === "postgres" && refs.connectionTls.checked
+      ? "TLS 连接成功，已验证服务器证书和主机名" : "连接成功，可以保存并开始使用");
   } catch (error) {
     showFeedback(`连接失败：${errorText(error)}`, true);
   } finally {
@@ -7085,10 +7231,9 @@ async function testConnection() {
 }
 async function deleteConnection() {
   const id = refs.connectionModal.dataset.editId;
-  if (selectedConnectionDriver() === "sqlite" && state.transactionKeys.has(transactionKey(id, "main"))) {
-    return showFeedback("请先提交或回滚该连接的事务，再删除连接", true);
-  }
-  if (!id || !await confirmAction(selectedConnectionDriver() === "sqlite" ? "删除此连接？数据库文件将保留。" : "删除该连接并移除系统钥匙串密码？")) return;
+  if (!id || !canChangeConnection(id, true)) return;
+  if (!await confirmAction(selectedConnectionDriver() === "sqlite" ? "删除此连接？数据库文件将保留。" : "删除该连接并移除系统钥匙串密码？")) return;
+  if (!canChangeConnection(id, true)) return;
   try {
     await call("delete_connection", { connectionId: id });
     state.treeSessions.delete(id);
@@ -7132,6 +7277,7 @@ async function deleteConnection() {
 
 function bindEvents() {
   initDialogBackdropDismissal();
+  initKeyboardNavigation();
   refs.retryDraftSave.addEventListener('click', () => {
     if (persistTabs()) showToast('SQL 草稿已保存至本机');
   });
@@ -7289,14 +7435,11 @@ function bindEvents() {
   });
   refs.closeConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
   refs.cancelConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
-  refs.chooseSqliteFile.addEventListener("click", async () => {
-    try {
-      const file = await call("choose_sqlite_file");
-      if (!file || !refs.connectionModal.open || selectedConnectionDriver() !== "sqlite") return;
-      refs.sqliteFile.value = file;
-      if (!refs.connectionName.value.trim()) refs.connectionName.value = file.split(/[\\/]/).pop().replace(/\.(db|sqlite3?)$/i, "");
-    } catch (error) { showFeedback(errorText(error), true); }
-  });
+  refs.sqliteFile.addEventListener("input", () => { connectionPickerRevision++; });
+  refs.chooseSqliteFile.addEventListener("click", () => chooseConnectionFile("choose_sqlite_file", file => {
+    refs.sqliteFile.value = file;
+    if (!refs.connectionName.value.trim()) refs.connectionName.value = file.split(/[\\/]/).pop().replace(/\.(db|sqlite3?)$/i, "");
+  }));
   refs.connectionForm.addEventListener("submit", saveConnection);
   refs.connectionForm.addEventListener("input", (event) => { event.target.setCustomValidity?.(""); });
   refs.connectionUser.addEventListener("input", () => { refs.connectionUser.dataset.defaultUser = "false"; });
@@ -7333,17 +7476,21 @@ function bindEvents() {
   document.addEventListener("pointerdown", (event) => {
     if (!event.target.closest("#connectionDriverPicker")) closeConnectionDriverMenu();
   });
-  refs.connectionTls?.addEventListener("change", updateConnectionFormForDriver);
-  refs.chooseConnectionCa?.addEventListener("click", async () => {
-    try {
-      const path = await call("choose_redis_ca_file");
-      if (path && refs.connectionCaPath) refs.connectionCaPath.value = path;
-    } catch (error) {
-      showFeedback(`选择 CA 文件失败：${errorText(error)}`, true);
-    }
+  refs.connectionForm.addEventListener("input", () => showFeedback(""));
+  refs.connectionTls.addEventListener("change", () => {
+    connectionPickerRevision++;
+    updateConnectionFormForDriver();
   });
+  refs.chooseConnectionCa?.addEventListener("click", () => chooseConnectionFile("choose_connection_ca_file", path => {
+    setConnectionCertificate(path);
+    updateConnectionFormForDriver();
+  }, "选择 CA 文件失败："));
   refs.clearConnectionCa?.addEventListener("click", () => {
-    if (refs.connectionCaPath) refs.connectionCaPath.value = "";
+    connectionPickerRevision++;
+    setConnectionCertificate("");
+    updateConnectionFormForDriver();
+    showFeedback("");
+    refs.chooseConnectionCa.focus();
   });
   refs.testConnection.addEventListener("click", testConnection);
   refs.deleteConnection.addEventListener("click", deleteConnection);
@@ -8157,19 +8304,24 @@ function bindEvents() {
   });
   refs.stopQuery.addEventListener("click", async () => {
     const tab = activeTab();
-    if (!tab?.queryId) return;
+    if (!tab?.queryId || tab.cancelRequested) return;
+    const queryId = tab.queryId;
     tab.cancelRequested = true;
     refs.stopQuery.disabled = true;
     if (tab.scanning) return;
-    try {
-      const ok = await call("cancel_query", { queryId: tab.queryId });
-      if (!ok) {
-        tab.cancelRequested = false;
-        showToast("查询已结束");
-      }
-    } catch (error) {
+    // A stop can arrive before registration, or return after a later query
+    // has started. Re-enable only the original, still-running operation.
+    function retry(message, tone) {
+      if (tab.queryId !== queryId || !tab.running) return;
       tab.cancelRequested = false;
-      showToast(`取消失败：${errorText(error)}`, "error");
+      if (tab !== activeTab()) return;
+      refs.stopQuery.disabled = false;
+      showToast(message, tone);
+    }
+    try {
+      if (!await call("cancel_query", { queryId })) retry("暂未停止，查询仍在运行时可再次点击停止", "info");
+    } catch (error) {
+      retry(`取消失败：${errorText(error)}`, "error");
     }
   });
   refs.resultTab.addEventListener("click", () => { void showTableData(); });
@@ -8348,20 +8500,6 @@ function bindEvents() {
     } catch (error) {
       refs.cellFeedback.textContent = `复制失败：${errorText(error)}`;
       showToast("复制失败", "error");
-    }
-  });
-  refs.formatQuery.addEventListener("click", () => {
-    try {
-      setEditorValue(
-        formatSqlText(state.editor.state.doc.toString(), {
-          language: ({ mysql: "mysql", sqlite: "sqlite" })[driverForTab()] || "postgresql",
-          keywordCase: "upper",
-          tabWidth: 2,
-        }),
-      );
-      showToast("SQL 已格式化");
-    } catch (error) {
-      showToast(`格式化失败：${errorText(error)}`, "error");
     }
   });
   refs.importSql.addEventListener("click", () => refs.sqlFile.click());
@@ -8684,7 +8822,7 @@ const commandPalette = createCommandPalette({
     { id: "search-objects", title: "快速打开对象", description: "搜索已加载的表、字段和 Redis key；Shift+Enter 看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
     { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: shortcut('⌘ J'), group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
     { id: 'pending-work', title: '查看待处理修改', description: '查找未保存的表和未提交的事务', group: '常用操作', run: () => attentionPalette.open() },
-    ...(["sqlite", "mysql"].includes(driverForTab(activeTab())) ? [
+    ...(["sqlite", "mysql", "postgres"].includes(driverForTab(activeTab())) ? [
       { id: "ai-repair", title: "AI 修复 SQL", description: "核对当前失败语句并在副本预演", group: "当前查询", disabled: !activeTab()?.executionSummary?.failure?.repair,
         run: () => repairFailedSql(activeTab()?.executionSummary?.failure) },
       { id: "ai-import", title: "智能导入数据", keywords: "AI Excel CSV JSON TXT XLSX", description: "在可写数据表中导入文件、核对字段并预演", group: "当前查询",

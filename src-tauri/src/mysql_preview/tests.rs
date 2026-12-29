@@ -127,7 +127,7 @@ async fn live_preview() {
         }
     );
     let original =
-        "SELECT naem,id,amount,bits,HEX(data),upper_name,data,REPEAT('名',100),id FROM items;";
+        "SELECT naem,id,amount,bits,HEX(data),upper_name,data,REPEAT('名',200),id FROM items;";
     let request = |info: &Value| {
         req(
             json!({"planId":info["planId"],"queryId":"case","task":"repair","sql":original,
@@ -148,11 +148,16 @@ async fn live_preview() {
             "511",
             "0001FF",
             "手工笔记本",
-            "BLOB · 3 B",
-            format!("{}…", "名".repeat(53))
+            {"binaryBytes": 3},
+            format!("{}…", "名".repeat(160))
         ]])
     );
+    assert_eq!(result["sample"], json!({"columnCount":9,"clipped":true}));
     assert!(result["ticket"].is_null());
+    assert_eq!(result["plan"]["format"], "mysql");
+    assert_eq!(result["plan"]["nodes"][0]["relation"], "items");
+    assert!(result["plan"]["nodes"][0]["rows"].is_number());
+    assert!(!result["plan"].to_string().contains("手工笔记本"));
     assert_eq!(result["replica"]["rows"], 2);
     assert!(api
         .run(&pool, source.clone(), request(&info))
@@ -210,6 +215,8 @@ async fn live_preview() {
     assert_eq!(result["direct"], 1);
     assert_eq!(result["rolledBack"], true);
     assert_eq!(result["statements"], 5);
+    assert_eq!(result["plan"]["nodes"][0]["relation"], "items");
+    assert!(!result["plan"].to_string().contains("春季"));
     let name: String = conn
         .query_first("SELECT name FROM items")
         .await

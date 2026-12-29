@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, revealObject } from "./playwright-import.mjs";
+import { launchDatabaseBrowser, editorText, revealObject } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
 
 // Fixture data verifies visual states, not database runtime behavior.
@@ -21,7 +21,7 @@ const server = createServer((req, res) => {
   createReadStream(file).pipe(res);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const browser = await chromium.launch({ executablePath: process.env.DB_STUDIO_CHROME || undefined, headless: true });
+const browser = await launchDatabaseBrowser();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await context.addInitScript(() => {
   window.__DB_STUDIO_FIXTURE__ = true;
@@ -110,7 +110,7 @@ try {
   expect(fixture.callsFor("execute_query").at(-1).args.request.sql.endsWith("LIMIT 501 OFFSET 500;"), "first table paging lost its SQL");
   await page.locator("#openTableSql").click();
   await ready();
-  expect((await editor.innerText()).includes("OFFSET 500;"), "opening SQL from the first table lost its document");
+  expect((await editorText(editor)).includes("OFFSET 500;"), "opening SQL from the first table lost its document");
   await page.locator(`[data-tab-id='${firstTableId}'] .tab-select`).click();
   expect((await page.locator("#resultCount").innerText()).trim() === "37", "switching back lost table results");
   await page.locator(".query-tab.active").click({ button: "right" });
@@ -119,7 +119,7 @@ try {
   await page.locator("[data-context-action='new-query']").click();
   await ready();
   const prefilledStatement = 'SELECT *\nFROM "public"."orders"\nLIMIT 500;';
-  expect(await editor.innerText() === prefilledStatement, "first prefilled query was overwritten by the empty editor");
+  expect(await editorText(editor) === prefilledStatement, "first prefilled query was overwritten by the empty editor");
   const readsBeforePrefilled = fixture.callsFor("execute_query").length;
   await run.click();
   await until(() => fixture.callsFor("execute_query").length === readsBeforePrefilled + 1);
@@ -363,7 +363,7 @@ try {
   await page.keyboard.press("Enter");
   expect(await schema.getAttribute("value") === "warehouse_1", "arrow key navigation failed");
   await selectSchema("public");
-  expect(await schema.innerText() === "app_stage / public", "fixed target did not display its full path");
+  expect(await schema.locator("#querySchemaLabel").isVisible() && await schema.locator("#querySchemaLabel").textContent() === "app_stage / public", "fixed target did not display its full path");
   stageSearchPath = ["public"];
   await schema.click();
   await until(async () => !(await page.locator('#querySchemaCount').innerText()).includes('正在检查'));
@@ -374,13 +374,17 @@ try {
   await schema.click();
   await page.keyboard.press("Tab");
   expect(await menu.isHidden() && await run.evaluate((el) => el === document.activeElement), "Tab did not return to toolbar order");
+  await page.keyboard.press("Shift+Tab");
+  expect(await schema.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), "Shift+Tab did not return to target selection");
   expect(await page.locator("#refreshQueryTarget").count() === 0, "PostgreSQL still shows a separate refresh button");
   await schema.click();
   await editor.click();
   expect(await menu.isHidden(), "outside click did not dismiss menu");
   await schema.click();
   await search.fill("team_");
-  expect(await list.locator("[role='option']").innerText() === 'team_<demo>_"schema"', "schema name was interpreted as markup");
+  const specialName = list.locator("[role='option'] .schema-select-copy > span");
+  expect(await specialName.isVisible() && await specialName.evaluate(node =>
+    node.childElementCount === 0 && node.textContent === 'team_<demo>_"schema"'), "schema name was interpreted as markup");
   await page.keyboard.press("Enter");
   expect(await schema.getAttribute("value") === 'team_<demo>_"schema"', "special schema name changed during selection");
   await schema.click();

@@ -1,3 +1,33 @@
+// A wide import may have hundreds of selects with exactly the same
+// choices. Inactive controls only need the placeholder and current value.
+// Each open menu reuses the catalog, including its search index.
+const catalogs = new WeakMap();
+
+export function createSelectCatalog(entries) {
+  const choices = entries.map(([value, label], i) => ({
+    value, label, index: i + 1, search: label.toLowerCase(),
+  }));
+  const byValue = new Map(choices.map(choice => [choice.value, choice]));
+  function prepare(select, value) {
+    const item = byValue.get(value);
+    const skip = select.options[0];
+    if (item) select.replaceChildren(skip, new Option(item.label, item.value, false, true));
+    else select.replaceChildren(skip);
+  }
+  const catalog = { choices, byValue, prepare };
+  return (select, value) => {
+    // Small menus stay native and complete, including any programmatic
+    // readers of select.options outside the renderer.
+    if (entries.length <= 96) {
+      for (const { label, value } of choices) select.add(new Option(label, value));
+      select.value = value;
+    } else {
+      catalogs.set(select, catalog);
+      if (value) prepare(select, value);
+    }
+  };
+}
+
 /** Theme-aware, searchable single selects. The original select remains the data
  * source so dynamically generated forms keep their change/validation behavior. */
 export function initAppSelects(root = document.body) {
@@ -5,6 +35,7 @@ export function initAppSelects(root = document.body) {
   let active = null, sequence = 0;
   function enhance(select) {
     if (controls.has(select) || select.multiple || select.size > 1) return;
+    const catalog = catalogs.get(select);
     const trigger = document.createElement('button');
     trigger.type = 'button'; trigger.className = 'app-select-trigger';
     trigger.dataset.selectId = select.id || `app-select-${++sequence}`;
@@ -27,9 +58,14 @@ export function initAppSelects(root = document.body) {
       if (panel && (select.hidden || select.disabled || !select.isConnected || !trigger.getClientRects().length)) close();
       if (panel) render();
     }
-    const options = () => [...select.options].map((option, index) => ({ index, label: option.label, disabled: option.disabled || option.parentElement?.disabled, hidden: option.hidden, group: option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '' }));
+    const selectedIndex = () => catalog ? catalog.byValue.get(select.value)?.index ?? 0 : select.selectedIndex;
+    const options = () => catalog ? [
+      { index: 0, value: '', label: select.options[0].label, search: select.options[0].label.toLowerCase() },
+      ...catalog.choices,
+    ] : [...select.options].map((option, index) => ({ index, label: option.label, disabled: option.disabled || option.parentElement?.disabled, hidden: option.hidden, group: option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '' }));
     function position() {
       const rect = trigger.getBoundingClientRect(), width = Math.min(Math.max(rect.width, 216), window.innerWidth - 16);
+      active.anchor = rect;
       const below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
       panel.style.width = `${width}px`; panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
       const upward = below < 240 && above > below;
@@ -38,42 +74,71 @@ export function initAppSelects(root = document.body) {
       panel.style.bottom = upward ? `${window.innerHeight - rect.top + 6}px` : 'auto';
     }
     function highlight() {
-      list.querySelectorAll('[role="option"]').forEach(row => row.classList.toggle('active', Number(row.dataset.index) === highlighted));
-      const current = [...list.children].find(row => Number(row.dataset.index) === highlighted);
-      if (current) { search.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({ block: 'nearest' }); }
-      else search.removeAttribute('aria-activedescendant');
+      const current = list.querySelector(`[data-index="${highlighted}"]`);
+      const previous = list.querySelector('.active');
+      if (previous !== current) {
+        previous?.classList.remove('active');
+        current?.classList.add('active');
+      }
+      if (!current) return search.removeAttribute('aria-activedescendant');
+      search.setAttribute('aria-activedescendant', current.id);
+      // A popover still has DOM ancestors. Only move its options viewport.
+      const bounds = list.getBoundingClientRect(), item = current.getBoundingClientRect();
+      if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+      else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
     }
     function render() {
       const query = search.value.trim().toLowerCase();
-      shown = options().filter(option => !option.hidden && `${option.label} ${option.group}`.toLowerCase().includes(query));
+      const selected = selectedIndex();
+      shown = options().filter(option => !option.hidden &&
+        (!query || (option.search ?? `${option.label} ${option.group}`.toLowerCase()).includes(query)));
       if (!shown.some(option => option.index === highlighted && !option.disabled)) highlighted = shown.find(option => !option.disabled)?.index ?? -1;
-      list.replaceChildren();
-      let group;
-      for (const option of shown) {
-        if (option.group && option.group !== group) { const heading = document.createElement('div'); heading.className = 'app-select-group'; heading.textContent = option.group; list.append(heading); }
+      const items = document.createDocumentFragment();
+      let group, block;
+      // Keep all choices searchable and in the accessibility tree. Browsers
+      // can defer layout of offscreen blocks, including long wrapping labels.
+      const grouped = catalog && shown.length > 128;
+      const blockSize = 48;
+      for (const [i, option] of shown.entries()) {
+        if (grouped && i % blockSize === 0) {
+          block = document.createElement('div');
+          block.className = 'app-select-block';
+          block.style.setProperty('--option-count', Math.min(blockSize, shown.length - i));
+          items.append(block);
+        }
+        if (option.group && option.group !== group) { const heading = document.createElement('div'); heading.className = 'app-select-group'; heading.textContent = option.group; items.append(heading); }
         group = option.group;
         const row = document.createElement('div'); row.className = 'app-select-option'; row.id = `${list.id}-${option.index}`; row.dataset.index = option.index;
-        row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(option.index === select.selectedIndex));
+        if (catalog) row.dataset.value = option.value;
+        row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(option.index === selected));
         row.setAttribute('aria-disabled', String(Boolean(option.disabled)));
-        const check = document.createElement('span'); check.className = 'app-select-check'; check.textContent = option.index === select.selectedIndex ? '✓' : ''; check.setAttribute('aria-hidden', 'true');
+        const check = document.createElement('span'); check.className = 'app-select-check'; check.textContent = option.index === selected ? '✓' : ''; check.setAttribute('aria-hidden', 'true');
         const text = document.createElement('span'); text.textContent = option.label; row.append(check, text); row.title = option.label;
-        row.addEventListener('pointermove', () => { if (!option.disabled) { highlighted = option.index; highlight(); } });
-        row.addEventListener('click', event => { event.preventDefault(); choose(option.index); }); list.append(row);
+        (block || items).append(row);
       }
-      if (!shown.length) { const empty = document.createElement('div'); empty.className = 'app-select-empty'; empty.textContent = '没有匹配的选项'; list.append(empty); }
+      if (!shown.length) { const empty = document.createElement('div'); empty.className = 'app-select-empty'; empty.textContent = '没有匹配的选项'; items.append(empty); }
+      list.replaceChildren(items);
       highlight();
     }
     function close(focus = false) {
       if (!panel) return;
-      panel.remove(); panel = null; trigger.setAttribute('aria-expanded', 'false');
+      panel.remove();
+      panel = list = search = null;
+      shown = [];
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.removeAttribute('aria-controls');
       if (active?.trigger === trigger) active = null;
       if (focus && trigger.isConnected && !trigger.disabled) trigger.focus();
     }
     function choose(index) {
-      const option = options().find(item => item.index === index);
-      if (!option || option.disabled) return;
-      const changed = select.selectedIndex !== index;
-      select.selectedIndex = index; sync(); close(true);
+      const option = options()[index];
+      if (!option || option.disabled || option.hidden) return;
+      const changed = selectedIndex() !== index;
+      close(true);
+      // Updating a live panel used to rebuild the entire menu twice just
+      // before removing it. The value setters also refresh the trigger.
+      if (catalog) select.value = option.value;
+      else select.selectedIndex = index;
       if (changed) { select.dispatchEvent(new Event('input', { bubbles: true })); select.dispatchEvent(new Event('change', { bubbles: true })); }
     }
     function open() {
@@ -86,9 +151,19 @@ export function initAppSelects(root = document.body) {
       list.setAttribute('aria-label', trigger.getAttribute('aria-label')); search.setAttribute('aria-controls', list.id); trigger.setAttribute('aria-controls', list.id);
       panel.append(search, list); (select.closest('dialog') || root).append(panel);
       panel.showPopover?.(); trigger.setAttribute('aria-expanded', 'true');
-      active = { trigger, close, sync, panel }; highlighted = select.selectedIndex;
-      position(); render(); search.focus();
+      active = { trigger, close, sync, panel }; highlighted = selectedIndex();
+      position(); render(); search.focus({ preventScroll: true });
       search.addEventListener('input', render);
+      list.addEventListener('pointermove', event => {
+        const row = event.target.closest('[data-index]');
+        if (!row || row.getAttribute('aria-disabled') === 'true') return;
+        const index = Number(row.dataset.index);
+        if (index !== highlighted) { highlighted = index; highlight(); }
+      });
+      list.addEventListener('click', event => {
+        const row = event.target.closest('[data-index]');
+        if (row) { event.preventDefault(); choose(Number(row.dataset.index)); }
+      });
       panel.addEventListener('keydown', event => {
         if (event.isComposing) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
@@ -107,7 +182,15 @@ export function initAppSelects(root = document.body) {
     // JS assignments to value/selectedIndex do not generate DOM mutations.
     for (const key of ['value', 'selectedIndex']) {
       const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, key);
-      Object.defineProperty(select, key, { configurable: true, get() { return descriptor.get.call(this); }, set(value) { descriptor.set.call(this, value); sync(); } });
+      Object.defineProperty(select, key, {
+        configurable: true,
+        get() { return descriptor.get.call(this); },
+        set(value) {
+          if (catalog && key === 'value' && select.value !== value) catalog.prepare(select, value);
+          descriptor.set.call(this, value);
+          sync();
+        },
+      });
     }
     controls.set(select, { sync }); sync();
   }
@@ -115,6 +198,8 @@ export function initAppSelects(root = document.body) {
   const observer = new MutationObserver(records => {
     const changed = new Set();
     for (const record of records) {
+      // Menu contents are renderer-owned and never contain native selects.
+      if (record.target.closest?.('.app-select-panel')) continue;
       const select = record.target.closest?.('select'); if (select) changed.add(select);
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue;
@@ -127,8 +212,18 @@ export function initAppSelects(root = document.body) {
   });
   observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'selected', 'label', 'value', 'aria-label', 'title'] });
   document.addEventListener('pointerdown', event => { if (active && !active.panel.contains(event.target) && !active.trigger.contains(event.target)) active.close(); }, true);
-  document.addEventListener('close', () => active?.close(), true);
+  // A previous dialog can finish closing after a new one has opened.
+  document.addEventListener('close', event => {
+    if (active && event.target.contains(active.trigger)) active.close();
+  }, true);
   root.addEventListener('reset', event => queueMicrotask(() => event.target.querySelectorAll('select').forEach(select => controls.get(select)?.sync())));
   window.addEventListener('resize', () => active?.close());
-  document.addEventListener('scroll', event => { if (active && !active.panel.contains(event.target)) active.close(); }, true);
+  document.addEventListener('scroll', event => {
+    if (!active || !event.target.contains(active.trigger)) return;
+    // Scrolling a mapping into view can enqueue a scroll event *before*
+    // the click which opens its picker. Only close if the anchor moved.
+    const { trigger, anchor } = active;
+    const rect = trigger.getBoundingClientRect();
+    if (rect.left !== anchor.left || rect.top !== anchor.top || rect.bottom !== anchor.bottom) active.close();
+  }, true);
 }

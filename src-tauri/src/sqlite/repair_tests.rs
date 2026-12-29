@@ -49,6 +49,8 @@ async fn repair_replays_prefix_and_suffix_and_samples_only_the_fixed_statement()
     );
     assert!(result.schema_changed);
     assert_eq!(result.columns, ["name"]);
+    assert_eq!(result.sample.column_count, 1);
+    assert!(!result.sample.clipped);
     assert_eq!(result.rows[0][0], "二;三");
     let bad = format!("{sql} SELECT * FROM missing");
     let MutationError::Script(failure) = f.repair(&bad, old, fixed, false).await.unwrap_err()
@@ -142,6 +144,35 @@ async fn repair_recognizes_query_typos_but_not_ddl_or_control_statements() {
 }
 
 #[tokio::test]
+async fn repair_reports_only_the_target_statements_actual_work() {
+    let f = Fixture::new().await;
+    f.sql(
+        r#"INSERT INTO "it.em"(id, name) VALUES (1, 'c'), (2, 'b'), (3, 'a')"#,
+        false,
+    )
+    .await
+    .unwrap();
+    let old = r#"SELECT naem FROM "it.em";"#;
+    let ordered = r#"SELECT name FROM "it.em" ORDER BY name;"#;
+    let by_index = f.repair(old, old, ordered, true).await.unwrap();
+    assert_eq!(by_index.sqlite_stats.sorts, Some(0));
+    let scan = r#"SELECT name FROM "it.em" ORDER BY length(name);"#;
+    let point = r#"SELECT name FROM "it.em" WHERE id = 2;"#;
+    let sorted = f.repair(old, old, scan, true).await.unwrap();
+    assert_eq!(sorted.sqlite_stats.fullscan_steps, Some(3));
+    assert_eq!(sorted.sqlite_stats.sorts, Some(1));
+    assert_eq!(sorted.sqlite_stats.auto_index_rows, Some(0));
+    let script = format!("{scan} {old} {scan}");
+    let indexed = f.repair(&script, old, point, true).await.unwrap();
+    assert_eq!(indexed.number, 2);
+    assert_eq!(indexed.rows[0][0], "b");
+    assert_eq!(indexed.sqlite_stats.fullscan_steps, Some(0));
+    assert_eq!(indexed.sqlite_stats.sorts, Some(0));
+    assert!(indexed.sqlite_stats.vm_steps.unwrap() > 0);
+    assert!(sorted.sqlite_stats.vm_steps > indexed.sqlite_stats.vm_steps);
+}
+
+#[tokio::test]
 async fn repair_checks_deferred_constraints_bounded_samples_and_cancellation() {
     let f = Fixture::new().await;
     f.sql(
@@ -159,7 +190,10 @@ async fn repair_checks_deferred_constraints_bounded_samples_and_cancellation() {
     let old = "SELECT x";
     let report = f.repair(old,old,"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1500) SELECT x, zeroblob(30), printf('%300s','a') FROM n",true).await.unwrap();
     assert_eq!((report.returned, report.rows.len()), (1000, 5));
-    assert_eq!(report.rows[0][1], "BLOB · 30 B");
+    assert!(report.sqlite_stats.vm_steps.unwrap() > 1000);
+    assert_eq!(report.rows[0][1], json!({"binaryBytes":30}));
+    assert_eq!(report.sample.column_count, 3);
+    assert!(report.sample.clipped);
     assert!(report.truncated && report.rows[0][2].as_str().unwrap().len() < 200);
     let (result, ()) = tokio::join!(
         f.repair(

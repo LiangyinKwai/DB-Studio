@@ -151,16 +151,26 @@ fn json_value(value: &Value) -> JsonValue {
 }
 
 fn row_values(row: &Row) -> Vec<JsonValue> {
-    (0..row.len()).map(|index| cell_value(row, index, false)).collect()
+    (0..row.len()).map(|index| cell_value(row, index, None)).collect()
 }
 
 // Bound work before conversion. A preview only needs the visible cells and
 // a BLOB length, so do not hex-encode large buffers or decode hidden columns.
-pub(crate) fn sample_row(row: &Row, columns: usize) -> Vec<JsonValue> {
-    (0..row.len().min(columns)).map(|index| cell_value(row, index, true)).collect()
+pub(crate) fn sample_row(
+    row: &Row,
+    columns: usize,
+    sample: &mut crate::preview::sample::SampleInfo,
+) -> Vec<JsonValue> {
+    (0..row.len().min(columns))
+        .map(|index| cell_value(row, index, Some(sample)))
+        .collect()
 }
 
-fn cell_value(row: &Row, index: usize, preview: bool) -> JsonValue {
+fn cell_value(
+    row: &Row,
+    index: usize,
+    sample: Option<&mut crate::preview::sample::SampleInfo>,
+) -> JsonValue {
     use mysql_async::consts::ColumnType::*;
     let Some(value) = row.as_ref(index) else { return JsonValue::Null };
     let Value::Bytes(bytes) = value else { return json_value(value) };
@@ -173,17 +183,14 @@ fn cell_value(row: &Row, index: usize, preview: bool) -> JsonValue {
         MYSQL_TYPE_BLOB | MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB
         | MYSQL_TYPE_STRING | MYSQL_TYPE_VAR_STRING | MYSQL_TYPE_VARCHAR | MYSQL_TYPE_GEOMETRY)
     {
-        return if preview {
-            JsonValue::String(format!("BLOB · {} B", bytes.len()))
+        return if sample.is_some() {
+            crate::preview::sample::binary(bytes.len())
         } else {
             serde_json::json!({"$dbStudio": "mysql-binary", "hex": hex::encode(bytes)})
         };
     }
-    const LIMIT: usize = 160;
-    if preview && bytes.len() > LIMIT {
-        // Include one full UTF-8 code point past the boundary before clipping.
-        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(LIMIT + 4)]);
-        return JsonValue::String(format!("{}…", &prefix[..prefix.floor_char_boundary(LIMIT)]));
+    if let Some(sample) = sample {
+        return JsonValue::String(sample.bytes(bytes));
     }
     json_value(value)
 }
@@ -593,112 +600,6 @@ pub(crate) async fn execute_transaction_script(
     Ok(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generated_ddl_requires_the_preview_backslash_mode_before_parsing() {
-        assert_eq!(check_expected_sql_mode("STRICT_TRANS_TABLES", Some(false)).unwrap(), false);
-        assert_eq!(check_expected_sql_mode("STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES", Some(true)).unwrap(), true);
-        assert!(check_expected_sql_mode("", Some(true)).unwrap_err().contains("MYSQL_SQL_MODE_CHANGED"));
-        assert!(check_expected_sql_mode("NO_BACKSLASH_ESCAPES", Some(false)).unwrap_err().contains("MYSQL_SQL_MODE_CHANGED"));
-        assert!(check_expected_sql_mode("NO_BACKSLASH_ESCAPES", None).is_ok(), "ordinary user-authored SQL still uses the execution session's mode");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires scripts/verify-mysql-comments.mjs disposable loopback MySQL"]
-    async fn comment_ddl_runtime_contract() {
-        let port = std::env::var("DB_STUDIO_MYSQL_COMMENT_PORT").unwrap().parse().unwrap();
-        let probe: JsonValue = serde_json::from_slice(&std::fs::read(std::env::var("DB_STUDIO_MYSQL_COMMENT_PROBE").unwrap()).unwrap()).unwrap();
-        let schema = probe["schema"].as_str().unwrap();
-        assert!(schema.starts_with("dbstudio_comment_") && schema.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
-        let profile = ConnectionProfile {
-            id: "isolated-comments".into(), name: "isolated comments".into(), driver: "mysql".into(),
-            host: "127.0.0.1".into(), port, database: String::new(), user: "root".into(),
-            ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, sqlite_path: None,
-        };
-        let password = std::env::var("DB_STUDIO_MYSQL_COMMENT_PASSWORD").unwrap_or_default();
-        let pool = connect(&profile, &password).unwrap();
-        let mut conn = pool.get_conn().await.unwrap();
-        let (version, charset): (String, String) = conn.query_first("SELECT VERSION(), @@character_set_system").await.unwrap().unwrap();
-        println!("MySQL comment contract: server={version}, metadata charset={charset}");
-        conn.query_drop(format!("CREATE DATABASE `{schema}` CHARACTER SET utf8mb4")).await.unwrap();
-        conn.query_drop("SET NAMES utf8mb4").await.unwrap();
-        let settings = character_settings(&pool, Some(schema), None).await.unwrap();
-        assert!(settings["sqlMode"].is_string(), "creation previews need explicit mode metadata");
-        conn.query_drop(format!("CREATE TABLE `{schema}`.sentinel (id int)")).await.unwrap();
-        for case in probe["cases"].as_array().unwrap() {
-            let mode = case["mode"].as_str().unwrap();
-            conn.exec_drop("SET SESSION sql_mode=?", (mode,)).await.unwrap();
-            let before: String = conn.query_first("SELECT @@SESSION.sql_mode").await.unwrap().unwrap();
-            let name = case["name"].as_str().unwrap();
-            let create = case["create"]["sql"].as_str().unwrap();
-            let expected = case["create"]["expectedMysqlNoBackslashEscapes"].as_bool().unwrap();
-            let error = execute_write_plan(&mut conn, create, "wrong-mode", Instant::now(), false, Some(!expected), false).await.unwrap_err();
-            assert!(error.contains("MYSQL_SQL_MODE_CHANGED"), "{error}");
-            let count: u64 = conn.exec_first("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?", (schema, name)).await.unwrap().unwrap();
-            assert_eq!(count, 0, "a mode mismatch must not create even an empty table");
-            for (plan, expected_comments) in [(&case["create"], &case["comments"]), (&case["alter"], &case["alteredComments"])] {
-                execute_write_plan(&mut conn, plan["sql"].as_str().unwrap(), "exact-comments", Instant::now(), false,
-                    plan["expectedMysqlNoBackslashEscapes"].as_bool(), false).await.unwrap();
-                let actual: Vec<(String, String)> = conn.exec("SELECT COLUMN_NAME, HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION", (schema, name)).await.unwrap();
-                assert_eq!(actual.len(), expected_comments.as_object().unwrap().len());
-                for (column, actual_hex) in actual {
-                    let expected = expected_comments[&column].as_str().unwrap();
-                    assert_eq!(actual_hex.to_ascii_lowercase(), hex::encode(expected.as_bytes()), "exact comment bytes: mode={mode}, column={column}");
-                }
-            }
-            let after: String = conn.query_first("SELECT @@SESSION.sql_mode").await.unwrap().unwrap();
-            assert_eq!(before, after, "generation must not change the user's SQL_MODE");
-            let sentinels: u64 = conn.exec_first("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='sentinel'", (schema,)).await.unwrap().unwrap();
-            assert_eq!(sentinels, 1, "comment text must never execute as SQL");
-            println!("CREATE/ADD/MODIFY exact UTF-8 HEX and mode guard passed: {}", if mode.is_empty() { "non-strict normal escapes" } else { mode });
-        }
-        conn.query_drop(format!("DROP DATABASE `{schema}`")).await.unwrap();
-        drop(conn);
-        pool.disconnect().await.unwrap();
-    }
-
-    #[test]
-    fn database_pools_bound_concurrency_and_release_idle_sessions() {
-        for (database, tls) in [("", false), ("catalog", true)] {
-            let profile = ConnectionProfile {
-                id: "test".into(), name: "test".into(), driver: "mysql".into(),
-                host: "localhost".into(), port: 3306, database: database.into(),
-                user: "test".into(), ssl_mode: "disable".into(), tls,
-                redis_db: None, redis_ca_cert_path: None, sqlite_path: None,
-            };
-            let options = mysql_async::Opts::from(connection_options(&profile, "").unwrap());
-            let pool = options.pool_opts();
-            assert_eq!(pool.constraints().min(), 0, "unused databases must release all idle sessions");
-            assert_eq!(pool.constraints().max(), 8, "each database must have a bounded query budget");
-            assert_eq!(pool.inactive_connection_ttl(), Duration::from_secs(60));
-            assert_eq!(pool.ttl_check_interval(), Duration::from_secs(15));
-            assert!(pool.reset_connection(), "preserve cleanup before a pooled session is reused");
-            assert_eq!(options.db_name(), (!database.is_empty()).then_some(database));
-            assert_eq!(options.ssl_opts().is_some(), tls);
-        }
-    }
-
-    #[test]
-    fn integer_values_preserve_all_64_bit_digits_for_javascript() {
-        for (value, expected) in [
-            (Value::Int(i64::MIN), "-9223372036854775808"),
-            (Value::Int(-9_007_199_254_740_993), "-9007199254740993"),
-            (Value::Int(0), "0"),
-            (Value::Int(9_007_199_254_740_991), "9007199254740991"),
-            (Value::Int(9_007_199_254_740_993), "9007199254740993"),
-            (Value::Int(i64::MAX), "9223372036854775807"),
-            (Value::UInt(u64::MAX), "18446744073709551615"),
-        ] {
-            let wire = serde_json::to_string(&json_value(&value)).unwrap();
-            let decoded: JsonValue = serde_json::from_str(&wire).unwrap();
-            assert_eq!(decoded.as_str(), Some(expected));
-        }
-    }
-}
-
 /// Read supported collations from the connected server, not a hard-coded
 /// version-specific list. Table and column settings are informational only.
 pub async fn character_settings(pool: &Pool, database: Option<&str>, table: Option<&str>) -> Result<JsonValue, String> {
@@ -834,6 +735,7 @@ pub async fn load_schema_objects(
                 name: row.get(2).unwrap_or_default(),
                 ordinal_position: row.get::<u64, _>(3).unwrap_or_default() as i16,
                 data_type: row.get(4).unwrap_or_default(),
+                postgres_type_category: None,
                 nullable: row
                     .get::<String, _>(5)
                     .map(|value| value.eq_ignore_ascii_case("YES"))
@@ -975,6 +877,7 @@ pub async fn load_object_details(
                 name: r.get(0)?,
                 ordinal_position: r.get::<u64, _>(1)? as i16,
                 data_type: r.get(2)?,
+                postgres_type_category: None,
                 nullable: r.get::<String, _>(3)?.eq_ignore_ascii_case("YES"),
                 default_value: r.get::<Option<String>, _>(4).flatten(),
                 comment: r.get::<Option<String>, _>(5).flatten(),
@@ -1087,4 +990,110 @@ pub async fn load_object_details(
         auto_increment,
         view_ddl: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_ddl_requires_the_preview_backslash_mode_before_parsing() {
+        assert!(!check_expected_sql_mode("STRICT_TRANS_TABLES", Some(false)).unwrap());
+        assert!(check_expected_sql_mode("STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES", Some(true)).unwrap());
+        assert!(check_expected_sql_mode("", Some(true)).unwrap_err().contains("MYSQL_SQL_MODE_CHANGED"));
+        assert!(check_expected_sql_mode("NO_BACKSLASH_ESCAPES", Some(false)).unwrap_err().contains("MYSQL_SQL_MODE_CHANGED"));
+        assert!(check_expected_sql_mode("NO_BACKSLASH_ESCAPES", None).is_ok(), "ordinary user-authored SQL still uses the execution session's mode");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires scripts/verify-mysql-comments.mjs disposable loopback MySQL"]
+    async fn comment_ddl_runtime_contract() {
+        let port = std::env::var("DB_STUDIO_MYSQL_COMMENT_PORT").unwrap().parse().unwrap();
+        let probe: JsonValue = serde_json::from_slice(&std::fs::read(std::env::var("DB_STUDIO_MYSQL_COMMENT_PROBE").unwrap()).unwrap()).unwrap();
+        let schema = probe["schema"].as_str().unwrap();
+        assert!(schema.starts_with("dbstudio_comment_") && schema.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
+        let profile = ConnectionProfile {
+            id: "isolated-comments".into(), name: "isolated comments".into(), driver: "mysql".into(),
+            host: "127.0.0.1".into(), port, database: String::new(), user: "root".into(),
+            ssl_mode: "disable".into(), tls: false, redis_db: None, redis_ca_cert_path: None, postgres_ca_cert_path: None, sqlite_path: None,
+        };
+        let password = std::env::var("DB_STUDIO_MYSQL_COMMENT_PASSWORD").unwrap_or_default();
+        let pool = connect(&profile, &password).unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+        let (version, charset): (String, String) = conn.query_first("SELECT VERSION(), @@character_set_system").await.unwrap().unwrap();
+        println!("MySQL comment contract: server={version}, metadata charset={charset}");
+        conn.query_drop(format!("CREATE DATABASE `{schema}` CHARACTER SET utf8mb4")).await.unwrap();
+        conn.query_drop("SET NAMES utf8mb4").await.unwrap();
+        let settings = character_settings(&pool, Some(schema), None).await.unwrap();
+        assert!(settings["sqlMode"].is_string(), "creation previews need explicit mode metadata");
+        conn.query_drop(format!("CREATE TABLE `{schema}`.sentinel (id int)")).await.unwrap();
+        for case in probe["cases"].as_array().unwrap() {
+            let mode = case["mode"].as_str().unwrap();
+            conn.exec_drop("SET SESSION sql_mode=?", (mode,)).await.unwrap();
+            let before: String = conn.query_first("SELECT @@SESSION.sql_mode").await.unwrap().unwrap();
+            let name = case["name"].as_str().unwrap();
+            let create = case["create"]["sql"].as_str().unwrap();
+            let expected = case["create"]["expectedMysqlNoBackslashEscapes"].as_bool().unwrap();
+            let error = execute_write_plan(&mut conn, create, "wrong-mode", Instant::now(), false, Some(!expected), false).await.unwrap_err();
+            assert!(error.contains("MYSQL_SQL_MODE_CHANGED"), "{error}");
+            let count: u64 = conn.exec_first("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?", (schema, name)).await.unwrap().unwrap();
+            assert_eq!(count, 0, "a mode mismatch must not create even an empty table");
+            for (plan, expected_comments) in [(&case["create"], &case["comments"]), (&case["alter"], &case["alteredComments"])] {
+                execute_write_plan(&mut conn, plan["sql"].as_str().unwrap(), "exact-comments", Instant::now(), false,
+                    plan["expectedMysqlNoBackslashEscapes"].as_bool(), false).await.unwrap();
+                let actual: Vec<(String, String)> = conn.exec("SELECT COLUMN_NAME, HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION", (schema, name)).await.unwrap();
+                assert_eq!(actual.len(), expected_comments.as_object().unwrap().len());
+                for (column, actual_hex) in actual {
+                    let expected = expected_comments[&column].as_str().unwrap();
+                    assert_eq!(actual_hex.to_ascii_lowercase(), hex::encode(expected.as_bytes()), "exact comment bytes: mode={mode}, column={column}");
+                }
+            }
+            let after: String = conn.query_first("SELECT @@SESSION.sql_mode").await.unwrap().unwrap();
+            assert_eq!(before, after, "generation must not change the user's SQL_MODE");
+            let sentinels: u64 = conn.exec_first("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='sentinel'", (schema,)).await.unwrap().unwrap();
+            assert_eq!(sentinels, 1, "comment text must never execute as SQL");
+            println!("CREATE/ADD/MODIFY exact UTF-8 HEX and mode guard passed: {}", if mode.is_empty() { "non-strict normal escapes" } else { mode });
+        }
+        conn.query_drop(format!("DROP DATABASE `{schema}`")).await.unwrap();
+        drop(conn);
+        pool.disconnect().await.unwrap();
+    }
+
+    #[test]
+    fn database_pools_bound_concurrency_and_release_idle_sessions() {
+        for (database, tls) in [("", false), ("catalog", true)] {
+            let profile = ConnectionProfile {
+                id: "test".into(), name: "test".into(), driver: "mysql".into(),
+                host: "localhost".into(), port: 3306, database: database.into(),
+                user: "test".into(), ssl_mode: "disable".into(), tls,
+                redis_db: None, redis_ca_cert_path: None, postgres_ca_cert_path: None, sqlite_path: None,
+            };
+            let options = mysql_async::Opts::from(connection_options(&profile, "").unwrap());
+            let pool = options.pool_opts();
+            assert_eq!(pool.constraints().min(), 0, "unused databases must release all idle sessions");
+            assert_eq!(pool.constraints().max(), 8, "each database must have a bounded query budget");
+            assert_eq!(pool.inactive_connection_ttl(), Duration::from_secs(60));
+            assert_eq!(pool.ttl_check_interval(), Duration::from_secs(15));
+            assert!(pool.reset_connection(), "preserve cleanup before a pooled session is reused");
+            assert_eq!(options.db_name(), (!database.is_empty()).then_some(database));
+            assert_eq!(options.ssl_opts().is_some(), tls);
+        }
+    }
+
+    #[test]
+    fn integer_values_preserve_all_64_bit_digits_for_javascript() {
+        for (value, expected) in [
+            (Value::Int(i64::MIN), "-9223372036854775808"),
+            (Value::Int(-9_007_199_254_740_993), "-9007199254740993"),
+            (Value::Int(0), "0"),
+            (Value::Int(9_007_199_254_740_991), "9007199254740991"),
+            (Value::Int(9_007_199_254_740_993), "9007199254740993"),
+            (Value::Int(i64::MAX), "9223372036854775807"),
+            (Value::UInt(u64::MAX), "18446744073709551615"),
+        ] {
+            let wire = serde_json::to_string(&json_value(&value)).unwrap();
+            let decoded: JsonValue = serde_json::from_str(&wire).unwrap();
+            assert_eq!(decoded.as_str(), Some(expected));
+        }
+    }
 }

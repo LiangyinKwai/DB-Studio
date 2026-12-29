@@ -8,7 +8,7 @@ mod tests;
 use protocol::Input;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use settings::{Draft, Vault};
+use settings::{Draft, ModelListRequest, Vault};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -23,6 +23,10 @@ type Result<T> = std::result::Result<T, String>;
 pub enum Action {
     Settings,
     DockerModels,
+    ListModels {
+        id: String,
+        request: ModelListRequest,
+    },
     Save {
         draft: Draft,
     },
@@ -42,12 +46,17 @@ pub enum Action {
 
 enum Prepared {
     View(Value),
+    Models {
+        url: reqwest::Url,
+        key: String,
+        timeout: u64,
+    },
     Call {
         url: reqwest::Url,
         key: String,
         model: String,
         timeout: u64,
-        input: Option<Input>,
+        input: Option<Box<Input>>,
     },
 }
 
@@ -78,7 +87,9 @@ impl Service {
                 }
                 return Ok(json!(true));
             }
-            Action::Suggest { id, .. } | Action::Test { id, .. } => Some(id.clone()),
+            Action::Suggest { id, .. }
+            | Action::Test { id, .. }
+            | Action::ListModels { id, .. } => Some(id.clone()),
             _ => None,
         };
         let vault = self.vault.clone();
@@ -94,13 +105,16 @@ impl Service {
             .map_err(|_| "读取模型配置失败")??;
             match prepared {
                 Prepared::View(value) => Ok(value),
+                Prepared::Models { url, key, timeout } => {
+                    protocol::list_models(url, key, timeout).await
+                }
                 Prepared::Call {
                     url,
                     key,
                     model,
                     timeout,
                     input,
-                } => protocol::chat(url, key, model, timeout, input).await,
+                } => protocol::chat(url, key, model, timeout, input.as_deref()).await,
             }
         };
         let Some(id) = id else {

@@ -191,21 +191,18 @@ pub async fn ping(connection: &mut MultiplexedConnection) -> Result<String, Stri
 }
 
 fn configured_database_count(value: &Value) -> Option<usize> {
-    let entries: Vec<(&Value, &Value)> = match value {
-        Value::Array(items) => items
-            .chunks_exact(2)
-            .map(|pair| (&pair[0], &pair[1]))
-            .collect(),
-        Value::Map(items) => items.iter().map(|(key, value)| (key, value)).collect(),
-        _ => return None,
-    };
-    entries.into_iter().find_map(|(key, value)| {
+    let parse = |key: &Value, value: &Value| {
         value_text(key)
             .eq_ignore_ascii_case("databases")
             .then(|| value_text(value).parse::<usize>().ok())
             .flatten()
             .filter(|count| *count > 0)
-    })
+    };
+    match value {
+        Value::Array(items) => items.as_chunks::<2>().0.iter().find_map(|[key, val]| parse(key, val)),
+        Value::Map(items) => items.iter().find_map(|(key, val)| parse(key, val)),
+        _ => None,
+    }
 }
 
 fn keyspace_counts(info: &str) -> BTreeMap<i64, u64> {
@@ -1255,9 +1252,12 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable local Redis server on port 6390"]
+    #[ignore = "requires DB_STUDIO_TEST_REDIS_PORT pointing to a disposable Redis"]
     async fn live_roundtrip_reads_scan_and_hash_values() {
-        let mut connection = connect("127.0.0.1", 6390, 0, "", "", false, None)
+        let port = std::env::var("DB_STUDIO_TEST_REDIS_PORT")
+            .expect("set DB_STUDIO_TEST_REDIS_PORT to a disposable Redis port")
+            .parse().unwrap();
+        let mut connection = connect("127.0.0.1", port, 0, "", "", false, None)
             .await
             .unwrap();
         execute_command(&mut connection, "SET db_studio_live 42")

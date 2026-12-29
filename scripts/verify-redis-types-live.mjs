@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
-import { chromium, setTabReadOnly } from './playwright-import.mjs';
+import { launchDatabaseBrowser, setTabReadOnly } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
 if (!process.env.DB_STUDIO_REDIS_TEST_HOST) throw new Error('Explicit DB_STUDIO_REDIS_TEST_HOST required');
 const prefix = `dbstudio:ux:${Date.now()}:`, dist = resolve('dist'), evidence = resolve('output/playwright/redis-types'); mkdirSync(evidence, { recursive: true });
@@ -33,7 +33,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
 await context.addInitScript(() => { window.__DB_STUDIO_FIXTURE__ = true; window.__TAURI__ = { core: { invoke: (...args) => window.__FIXTURE_INVOKE__(...args) } }; });
 await context.exposeFunction('__FIXTURE_INVOKE__', invoke);
@@ -66,14 +66,19 @@ try {
     await page.locator('#applyRedisCreate').click(); await page.locator('#redisCreateModal').waitFor({ state: 'hidden' });
     const row = rowFor(type); await row.waitFor(); await row.locator('.object-main').click();
     await page.waitForFunction(type => document.querySelector('#tableToolbarMeta').textContent.toLowerCase().includes(type), type === 'zset' ? 'zset' : type);
+    await setTabReadOnly(page, false);
     assert.equal((await get(type)).keyType, type);
     assert.equal(await page.locator('#structureTab').isVisible(), false);
     if (type === 'set') assert.deepEqual((await get(type)).columns, ['member']);
     if (type === 'stream') { assert.deepEqual((await get(type)).columns, ['id', 'fields']); assert.equal((await get(type)).rows.length, 1); }
     if (type === 'string' || type === 'hash') {
       const valueCell = page.locator('#resultGrid [data-grid-cell]').last();
-      await valueCell.dblclick();
-      const input = page.locator('#resultGrid .db-grid-edit-input'); await input.fill(type === 'string' ? '已编辑 🙂 长文本\n第二行' : '已编辑字段'); await input.press('Enter');
+      // JSON opens the inspector on double-click. F2 edits the raw string.
+      if (type === 'string') await valueCell.press('F2');
+      else await valueCell.dblclick();
+      const input = page.locator('#resultGrid .db-grid-edit-input');
+      if (type === 'string') assert.equal(await input.inputValue(), '{"name":"初始值","id":9007199254740993}');
+      await input.fill(type === 'string' ? '已编辑 🙂 长文本\n第二行' : '已编辑字段'); await input.press('Enter');
       await page.locator('#confirmActionAccept').click(); await page.locator('#confirmActionModal').waitFor({ state: 'hidden' });
       await page.waitForFunction(() => !document.querySelector('#resultGrid .db-grid-edit-input'));
       assert.match(JSON.stringify((await get(type)).rows), /已编辑/);

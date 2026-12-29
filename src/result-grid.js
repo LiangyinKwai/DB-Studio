@@ -1,3 +1,5 @@
+import { numericKey } from './decimal.js';
+
 const ROW_HEIGHT = 32;
 const HEADER_HEIGHT = 36;
 const SELECTOR_WIDTH = 40;
@@ -41,26 +43,6 @@ export function formatClipboardRows(columns, rows, { includeHeaders = true } = {
     return /[\t\r\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
   };
   return (includeHeaders ? [columns.map(columnName), ...rows] : rows).map((row) => row.map(quote).join('\t')).join('\n');
-}
-
-// PostgreSQL bigint/numeric values arrive as strings. Their sort order must not
-// pass through JavaScript's floating point representation.
-function numericKey(value) {
-  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') return null;
-  const match = String(value).trim().match(/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
-  if (!match) return null;
-  const fraction = match[3] ?? match[4] ?? '';
-  let digits = ((match[2] ?? '') + fraction).replace(/^0+/, '');
-  if (!digits) return { sign: 0, digits: '', scale: 0n };
-  // Canonicalize trailing zeroes so 1.20 and 1.2 compare equal. `scale` is
-  // the power of ten occupied by the final mantissa digit.
-  let scale = BigInt(match[5] || 0) - BigInt(fraction.length);
-  while (digits.endsWith('0')) { digits = digits.slice(0, -1); scale += 1n; }
-  return {
-    sign: match[1] === '-' ? -1 : 1,
-    digits,
-    scale,
-  };
 }
 
 function sortKey(value) {

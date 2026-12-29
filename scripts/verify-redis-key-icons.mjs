@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from './playwright-import.mjs';
+import { chromium, revealObject } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url))), dist = resolve(root, 'dist');
@@ -105,7 +105,9 @@ try {
   await page.locator('[data-connection-id="conn-dev"]').click();
   await page.locator('.tree-database[data-database="app"] > summary [data-tree-toggle]').click();
   await page.locator('.tree-schema[data-schema="public"] > summary [data-tree-toggle]').click();
-  await page.locator('[data-object-id="public.orders"] .object-main').dblclick();
+  const orders = page.locator('[data-object-id="public.orders"] .object-main');
+  await revealObject(orders);
+  await orders.dblclick();
   await page.locator('#resultGrid [data-grid-cell]').first().waitFor(); assert.ok(await page.locator('#structureTab').isVisible());
   assert.deepEqual(errors, []);
   console.log('PASS: six type icons and unknown/missing/module fallback; authoritative types rather than key prefixes; no value-fetch fanout; DB scoping, quick-open type filter, tab icons, Redis-only structure removal, TTL context, type changes, pagination dedupe, ACL fallback and light and dark themes.');

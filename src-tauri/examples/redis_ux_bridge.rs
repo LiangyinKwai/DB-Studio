@@ -1,5 +1,7 @@
 //! Opt-in live UI verification bridge. Only DB 15 and this run's test prefix
 //! are writable. It uses the same adapter and mutations as the desktop app.
+// This test bridge only exercises the DB 15 object browser.
+#[allow(dead_code)]
 #[path = "../src/redis.rs"] mod adapter;
 #[path = "../src/redis_mutation.rs"] mod mutation;
 use std::io::{self, BufRead, Write};
@@ -10,7 +12,10 @@ async fn main() {
     let host = std::env::var("DB_STUDIO_REDIS_TEST_HOST").expect("explicit test host required");
     let prefix = std::env::var("DB_STUDIO_REDIS_TEST_PREFIX").expect("test prefix required");
     assert!(prefix.starts_with("dbstudio:ux:") && prefix.len() > 15);
-    let mut connection = adapter::connect(&host, 6379, 15, "", "", false, None).await.expect("connect DB 15");
+    let port = std::env::var("DB_STUDIO_TEST_REDIS_PORT").ok()
+        .map(|value| value.parse::<u16>().expect("invalid disposable Redis port"))
+        .unwrap_or(6379);
+    let mut connection = adapter::connect(&host, port, 15, "", "", false, None).await.expect("connect DB 15");
     for line in io::stdin().lock().lines() {
         let result: Result<Value, String> = async {
             let input: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

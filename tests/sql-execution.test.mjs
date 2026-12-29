@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { queryEditRelation, sqlExecutionInfo, sqlTransactionAction } from "../src/sql-execution.js";
+import { postgresRepairableFailure } from "../src/ai/repair.js";
 import { isQueryCancellation } from "../src/query-status.js";
 
 test("query edits require a single unambiguous source relation", () => {
@@ -65,14 +66,17 @@ test("SQL executes directly unless it would discard unsaved cell edits", async (
   assert.equal(calls[0].options.acceptLabel, "放弃并执行");
 });
 
-test("a pending cancel request cannot hide an uncertain PostgreSQL write outcome", async () => {
+test("a pending Stop preserves PostgreSQL errors, confirmed cancellation and uncertain writes", async () => {
   const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const execution = source.slice(source.indexOf('async function runQuery('), source.indexOf('async function changeTransaction('));
   const transactions = source.slice(source.indexOf('function transactionDidRollback('), source.indexOf('function cellWritePending('));
-  for (const [message, txOpen, unknown] of [
-    ['[PG_OUTCOME_UNKNOWN] execution result unknown', false, true],
-    ['[TX_MISSING] [TX_OUTCOME_UNKNOWN] transaction result unknown', true, true],
-    ['[TX_ROLLED_BACK] 查询已取消', true, false],
+  for (const [message, txOpen, unknown, cancelled] of [
+    ['[PG_OUTCOME_UNKNOWN] execution result unknown', false, true, false],
+    ['[TX_MISSING] [TX_OUTCOME_UNKNOWN] transaction result unknown', true, true, false],
+    ['[TX_ROLLED_BACK] 查询已取消', true, false, true],
+    ['查询已取消', false, false, true],
+    ['第 1 条 SQL 执行失败（23505）：重复的主键值', false, false, false],
+    ['[TX_ROLLED_BACK] 第 1 条 SQL 执行失败（23505）：重复的主键值', true, false, false],
   ]) {
     const tab = { id: 'query', connectionId: 'pg', database: 'app', sql: 'UPDATE items SET value = 1', mode: 'write', result: {} };
     const notices = [];
@@ -82,7 +86,7 @@ test("a pending cancel request cannot hide an uncertain PostgreSQL write outcome
       editor: { plugin: () => null, state: { selection: { main: { from: 0, to: 0 } }, sliceDoc: () => '' } },
     };
     const context = vm.createContext({
-      state, sqlIme: {}, sqlExecutionInfo, sqlTransactionAction, isQueryCancellation, performance,
+      state, sqlIme: {}, sqlExecutionInfo, sqlTransactionAction, isQueryCancellation, postgresRepairableFailure, performance,
       isSqlQueryTab: () => true,
       runningViewWrites: new Set(),
       activeTab: () => tab, activeExecutionTab: () => tab, cellWritePending: () => false,
@@ -95,19 +99,37 @@ test("a pending cancel request cannot hide an uncertain PostgreSQL write outcome
     });
     vm.runInContext(transactions + execution, context);
     await context.runQuery();
-    assert.equal(tab.cancelled, !unknown);
-    assert.equal(tab.error, unknown);
+    assert.equal(tab.cancelled, cancelled, message);
+    assert.equal(tab.error, !cancelled, message);
     assert.equal(state.transactionKeys.has('pg/app'), false);
     if (unknown) {
       assert.ok(tab.message.includes(message));
       assert.equal(tab.executionSummary.failure.unknown, true);
+      assert.equal(tab.executionSummary.failure.repair, undefined);
       assert.equal(tab.executionSummary.failure.detail, message);
       assert.equal(tab.executionSummary.statements[0].sql, tab.sql);
       assert.ok(notices.at(-1).includes(message));
       assert.doesNotMatch(tab.message, /查询已取消|事务已回滚/);
-    } else {
+    } else if (cancelled) {
       assert.match(tab.message, /查询已取消/);
       assert.equal(tab.executionSummary, null);
+    } else {
+      assert.equal(tab.executionSummary.failure.unknown, false);
+      assert.equal(tab.executionSummary.failure.detail, message);
+      assert.match(tab.message, /23505/);
+      assert.doesNotMatch(tab.message, /查询已取消/);
     }
   }
+});
+
+test('PostgreSQL classifies Unicode dollar tags, embedded dollar signs and continued escapes', () => {
+  for (const literal of ['$标签$内部;内容$标签$', '$👋$;SELECT$👋$', "E'prefix' -- comment ;\r\n'\\';suffix'"]) {
+    assert.deepEqual(sqlExecutionInfo(`SELECT ${literal} FROM products;`), { count: 1, keywords:['SELECT'], singleRead:true });
+    assert.deepEqual(sqlExecutionInfo(`BEGIN; SELECT ${literal} FROM foo$tag$; SELECT 2; COMMIT;`).keywords,
+      ['BEGIN','SELECT','SELECT','COMMIT']);
+  }
+  for (const name of ['foo$tag$', 'value$$tag$']) {
+    assert.equal(sqlExecutionInfo(`SELECT ${name} FROM t; SELECT 2;`).count, 2);
+  }
+  assert.equal(sqlExecutionInfo("SELECT E'x' /*\n*/ '\\'; SELECT 2;").count, 2);
 });

@@ -32,6 +32,8 @@ pub(crate) struct ScriptError {
     pub(crate) rollback_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) elapsed_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sql_offset: Option<usize>,
 }
 
 impl From<String> for ScriptError {
@@ -42,6 +44,7 @@ impl From<String> for ScriptError {
             rollback: Rollback::NotStarted,
             rollback_detail: None,
             elapsed_ms: None,
+            sql_offset: None,
         }
     }
 }

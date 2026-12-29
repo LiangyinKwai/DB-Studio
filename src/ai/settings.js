@@ -1,3 +1,4 @@
+import { chooseServiceModel } from './model-picker.js';
 import { message, modal, requestId, status } from './dialog.js';
 
 const presets = {
@@ -16,7 +17,7 @@ export function modelTarget(endpoint) {
     if (!local && url.protocol !== 'https:') return { error: '远程服务必须使用 HTTPS' };
     const base = url.pathname.replace(/\/+$/, '') || '/v1';
     url.pathname = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
-    return { local, url: url.href, host: url.host };
+    return { local, url: url.href, modelsUrl: new URL('../models', url).href, host: url.host };
   } catch { return { error: '请填写有效的服务地址，不要包含账号、密钥、参数或片段' }; }
 }
 
@@ -49,7 +50,8 @@ export function openAiSettings(ai) {
         <div class="ai-field-pair">
           <div class="ai-field ai-model-picker">
             <div class="kb-row"><label for="ai-model-name">模型名称</label>
-              <button type="button" class="kb-link" data-refresh hidden>读取已安装模型</button></div>
+              <button type="button" class="kb-link" data-refresh hidden>读取已安装模型</button>
+              <button type="button" class="kb-link" data-choose-model hidden>选择服务端模型</button></div>
             <input id="ai-model-name" data-model type="text" aria-label="模型名称" spellcheck="false" placeholder="输入已部署的模型 ID" maxlength="256">
             <select aria-label="已安装的 Docker 模型" data-installed hidden></select>
           </div>
@@ -77,7 +79,7 @@ export function openAiSettings(ai) {
   const timeout = find('[data-timeout]'), enabled = find('[data-enabled]'), persist = find('[data-persist]');
   const test = find('[data-test]'), save = find('[data-save]'), clear = find('[data-clear]');
   let settings, result = null, pending = null, remove = false, custom = '';
-  const installed = find('[data-installed]'), refresh = find('[data-refresh]');
+  const installed = find('[data-installed]'), refresh = find('[data-refresh]'), choose = find('[data-choose-model]');
   let keyEndpoint = '', stopping = false, dockerModel = '', otherModel = '';
   const trimmed = () => endpoint.value.trim().replace(/\/+$/, '');
   function showInfo() {
@@ -92,6 +94,8 @@ export function openAiSettings(ai) {
     note.dataset.tone = target.error ? 'error' : '';
     note.textContent = target.error || (target.docker ? 'Docker Desktop · 通过本机套接字连接，无需密钥或开放端口' : `${target.local ? '本机' : '远程'} · POST ${target.url}`);
     refresh.hidden = !target.docker;
+    choose.hidden = !target.modelsUrl;
+    choose.title = target.modelsUrl ? `核对请求并读取 GET ${target.modelsUrl}` : '';
     const useList = target.docker && installed.options.length > 1;
     installed.hidden = !useList;
     model.hidden = Boolean(useList);
@@ -117,6 +121,22 @@ export function openAiSettings(ai) {
     if (!key.value) persist.checked = kept && settings.keyMode === 'keychain';
     status(feedback, discarded ? '服务地址已改变，已清除本次输入的密钥' : '', 'warning');
   }
+  choose.addEventListener('click', async () => {
+    if (!settings || pending || !form.reportValidity()) return;
+    const address = trimmed(), target = modelTarget(address);
+    if (!target.modelsUrl) return;
+    try {
+      const credential = keyAction(settings, { endpoint:address }, key.value, remove, false);
+      const request = { revision:settings.revision, endpoint:address, reviewedUrl:target.modelsUrl,
+        timeoutSecs:timeout.valueAsNumber, credential };
+      const selected = await chooseServiceModel({ ai, request, current:model.value.trim(), local:target.local });
+      if (!selected || !dialog.open || trimmed() !== address) return;
+      model.value = selected;
+      showInfo();
+      model.focus();
+      status(feedback, '已填入模型名称，可测试连接。保存后生效。', 'success');
+    } catch (error) { status(feedback, message(error), 'error'); }
+  });
   async function readDocker() {
     if (refresh.disabled || pending) return;
     refresh.disabled = save.disabled = test.disabled = true;

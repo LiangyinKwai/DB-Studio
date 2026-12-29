@@ -13,13 +13,15 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+rustls-native-certs = "0.8"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal", "default-rustls-ring"] }
 redis = { version = "1.7", default-features = false, features = ["tokio-rustls-comp", "connection-manager", "streams"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 percent-encoding = "2"
 hex = "0.4"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 tokio = { version = "1", features = ["time", "macros", "rt-multi-thread", "net", "io-util", "sync"] }
 keyring = { version = "3", features = ["apple-native"] }
 uuid = { version = "1", features = ["v4"] }

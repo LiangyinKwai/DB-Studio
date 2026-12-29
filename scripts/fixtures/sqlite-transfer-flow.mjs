@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { chooseAppSelect } from '../app-select-driver.mjs';
 import { setTabReadOnly } from '../playwright-import.mjs';
+import { checkEncodedImport } from './import-reader.mjs';
 import { readTransferFile } from '../../src/data-transfer.js';
 
 // All writes use the renderer's file chooser, field mapping and Rust mutation
@@ -131,4 +132,46 @@ export async function verifySqliteTransfer({ page, query, run, openTable, saved,
   await page.locator('#rollbackTransaction').click();
   await page.locator('#transactionState[data-active="false"]').waitFor();
   assert.deepEqual(await contents(), committed, 'manual rollback must discard a successful import');
+
+  // A rollback invalidates the displayed result. Reload before importing.
+  await page.locator('#refreshTableData:enabled').click();
+  await cell('mapped one').waitFor();
+
+  // Correct an exported storage-tagged BLOB and preserve the incoming i64.
+  const source = JSON.stringify({
+    columns: ['id','name','data'], rows: [['9007199254740997','草稿值',null]], sqliteTypes: ['itn'],
+  });
+  await choose('json', source);
+  const edit = page.locator('.kb-edit-value');
+  const blob = dialog.locator('.data-import-preview tbody td').last();
+  await blob.dblclick();
+  await edit.locator('[name=mode][value=value]').check();
+  await chooseAppSelect(edit.locator('select'), 'b');
+  await edit.locator('[data-value]').fill('0x0');
+  await edit.locator('[data-save]').click();
+  await edit.locator('[data-error][data-tone=error]').waitFor();
+  await edit.locator('[data-value]').fill('0x0000ff');
+  await edit.locator('[data-save]').click();
+  await edit.waitFor({ state:'detached' });
+  assert.ok(await apply.isDisabled());
+  assert.equal(await blob.innerText(), '0x0000ff');
+  await trial.click();
+  await report.filter({ hasText: '试导入通过' }).waitFor();
+  assert.ok(await apply.isEnabled());
+  await dialog.locator('[data-undo-cell]').click();
+  assert.ok(await apply.isDisabled());
+  assert.equal(await blob.innerText(), 'NULL');
+  await dialog.locator('[data-redo-cell]').click();
+  await dialog.locator('.data-import-preview tbody td').nth(2).dblclick();
+  await edit.locator('[data-value]').fill("保留引号'🌱");
+  await edit.locator('[data-save]').click();
+  await edit.waitFor({ state:'detached' });
+  assert.ok(await apply.isDisabled());
+  await trial.click();
+  await report.filter({ hasText: '试导入通过' }).waitFor();
+  assert.deepEqual(await contents(), committed);
+  await confirm(1);
+  assert.deepEqual((await query("SELECT CAST(id AS TEXT),name,typeof(data),hex(data) FROM orders WHERE id=9007199254740997")).rows,
+    [['9007199254740997',"保留引号'🌱",'blob','0000FF']]);
+  await checkEncodedImport({ page, query });
 }

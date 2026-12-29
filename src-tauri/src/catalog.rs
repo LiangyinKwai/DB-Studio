@@ -27,6 +27,10 @@ pub struct SchemaColumn {
     pub name: String,
     pub ordinal_position: i16,
     pub data_type: String,
+    // The display name of a PostgreSQL type is not a reliable type hint.
+    // In particular, an enum label set is private and never needed here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postgres_type_category: Option<char>,
     pub nullable: bool,
     pub default_value: Option<String>,
     pub comment: Option<String>,
@@ -265,7 +269,18 @@ pub async fn load_schema_objects(
         })
         .collect();
     // Fetch the entire schema's column catalog once, instead of one request per table.
-    let column_sql = "SELECT c.oid::text AS object_id,a.attname AS name,a.attnum::smallint AS ordinal_position,format_type(a.atttypid,a.atttypmod) AS data_type,NOT a.attnotnull AS nullable,col_description(a.attrelid,a.attnum) AS comment FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m','f') AND n.nspname <> 'information_schema' AND left(n.nspname,3) <> 'pg_' AND ($1::text IS NULL OR n.nspname=$1) ORDER BY c.oid,a.attnum";
+    let column_sql = r#"
+        SELECT c.oid::text AS object_id, a.attname AS name, a.attnum::smallint AS ordinal_position,
+               format_type(a.atttypid,a.atttypmod) AS data_type, typ.typcategory::text AS type_category,
+               NOT a.attnotnull AS nullable, col_description(a.attrelid,a.attnum) AS comment
+        FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_type typ ON typ.oid=a.atttypid
+        WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m','f')
+          AND n.nspname <> 'information_schema' AND left(n.nspname,3) <> 'pg_'
+          AND ($1::text IS NULL OR n.nspname=$1)
+        ORDER BY c.oid,a.attnum
+    "#;
     let column_rows = timeout(QUERY_TIMEOUT, client.query(column_sql, &[&schema]))
         .await
         .map_err(|_| timeout_error("读取字段目录"))?
@@ -279,6 +294,7 @@ pub async fn load_schema_objects(
                 name: row.get("name"),
                 ordinal_position: row.get("ordinal_position"),
                 data_type: row.get("data_type"),
+                postgres_type_category: row.get::<_, &str>("type_category").chars().next(),
                 nullable: row.get("nullable"),
                 default_value: None,
                 comment: col(&row, "comment"),
@@ -398,8 +414,9 @@ pub async fn load_object_details(
                NOT a.attnotnull AS nullable,pg_get_expr(ad.adbin,ad.adrelid) AS default_value,col_description(a.attrelid,a.attnum) AS comment,
                EXISTS (SELECT 1 FROM pg_constraint pk WHERE pk.conrelid=a.attrelid AND pk.contype='p' AND a.attnum=ANY(pk.conkey)) AS primary_key,
                a.attidentity <> '' AS identity,CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'byDefault' END AS identity_generation,
-               a.attgenerated <> '' AS generated, seq.*
+               a.attgenerated <> '' AS generated, typ.typcategory::text AS type_category, seq.*
         FROM pg_attribute a
+        JOIN pg_catalog.pg_type typ ON typ.oid=a.atttypid
         LEFT JOIN pg_attrdef ad ON ad.adrelid=a.attrelid AND ad.adnum=a.attnum
         LEFT JOIN LATERAL (
             SELECT s.oid::text AS sequence_id, ns.nspname AS sequence_schema, s.relname AS sequence_name
@@ -421,6 +438,7 @@ pub async fn load_object_details(
             name: x.get("name"),
             ordinal_position: x.get("ordinal_position"),
             data_type: x.get("data_type"),
+            postgres_type_category: x.get::<_, &str>("type_category").chars().next(),
             nullable: x.get("nullable"),
             default_value: col(&x, "default_value"),
             comment: col(&x, "comment"),

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canRepair, diagnosticCode, localRepair, mysqlFailureHint, mysqlRepairableFailure, redactSql, repairTables, validatePatch } from '../src/ai/repair.js';
 import { duplicateKeys, mappingInput, mappingRisk, profileColumns, targetKind } from '../src/ai/import.js';
-import { replicaSummary, tableScope } from '../src/ai/mysql-preview.js';
+import { replicaSummary, tableScope } from '../src/ai/docker-preview.js';
 import { buildImportSql } from '../src/data-transfer.js';
 
 const mysql = { dialect: 'mysql', database: 'shop', sqlMode: 'STRICT_TRANS_TABLES' };

@@ -9,7 +9,14 @@ fn send(message: Value) {
     io::stdout().flush().unwrap();
 }
 
-#[tokio::test]
+fn reply(id: &Value, output: Result<Value, Value>) {
+    send(match output {
+        Ok(value) => json!({"id":id,"value":value}),
+        Err(error) => json!({"id":id,"error":error}),
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Playwright subprocess for scripts/verify-sqlite-tools.mjs"]
 async fn workspace() {
     let file = std::env::temp_dir().join(format!("keybay-test-{}.sqlite", uuid::Uuid::new_v4()));
@@ -27,7 +34,8 @@ async fn workspace() {
         "host":"","port":0,"user":"","sqlitePath":cleanup.0
     }))
     .unwrap();
-    let ai = super::ai::Service::default();
+    let ai = std::sync::Arc::new(super::ai::Service::default());
+    let mut requests = tokio::task::JoinSet::new();
     let sessions = sqlite::Sessions::default();
     sessions.connect(&profile).await.unwrap();
     send(json!({"ready":true}));
@@ -63,13 +71,17 @@ async fn workspace() {
                 .cancel(args["queryId"].as_str().unwrap())
                 .map(Value::Bool)
                 .map_err(Value::String),
-            "ai_request" => ai
-                .dispatch(
-                    cleanup.0.with_extension("ai.json"),
-                    serde_json::from_value(args["action"].clone()).unwrap(),
-                )
-                .await
-                .map_err(Value::String),
+            "ai_request" => {
+                // A stalled model endpoint must not block its own cancel IPC.
+                let ai = ai.clone();
+                let path = cleanup.0.with_extension("ai.json");
+                let action = serde_json::from_value(args["action"].clone()).unwrap();
+                requests.spawn(async move {
+                    let result = ai.dispatch(path, action).await.map_err(Value::String);
+                    reply(&message["id"], result);
+                });
+                continue;
+            }
             "preview_sqlite_repair" => {
                 let request: QueryRequest =
                     serde_json::from_value(args["request"].clone()).unwrap();
@@ -113,10 +125,10 @@ async fn workspace() {
             }
             _ => panic!("unexpected SQLite command {command}"),
         };
-        send(match output {
-            Ok(value) => json!({"id":message["id"],"value":value}),
-            Err(error) => json!({"id":message["id"],"error":error}),
-        });
+        reply(&message["id"], output);
+    }
+    while let Some(result) = requests.join_next().await {
+        result.unwrap();
     }
     sessions.disconnect(&profile.id).await.unwrap();
 }

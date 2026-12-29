@@ -1,3 +1,4 @@
+import { importBudget, ImportCellError } from './import-sql.js';
 import { quoteIdentifier } from './cell-edit.js';
 import { sqliteValueLiteral } from './sqlite-edit.js';
 
@@ -69,10 +70,9 @@ export function sqliteTransferLiteral(value, field, storage) {
 export function sqliteInserts(data, selected, table, required, individual = false) {
   const target = sqliteTarget(table);
   validateSqliteTypes(data);
-  const encoder = new TextEncoder();
+  const budget = importBudget();
   const mapped = selected.map(item => ({ ...item, quoted: q(item.name) }));
   const chunks = [];
-  let bytes = 1;
   let previous = '';
   // SQLite has no per-cell DEFAULT keyword. Group only consecutive rows
   // with the same field list so rowid allocation and triggers stay ordered.
@@ -81,12 +81,12 @@ export function sqliteInserts(data, selected, table, required, individual = fals
     for (const { field, index: column, quoted } of mapped) {
       const value = row[column];
       if (value === undefined) {
-        if (required(field)) throw new Error(`第 ${index + 1} 行缺少必填字段 ${field.name}`);
+        if (required(field)) throw new ImportCellError(index, column, field.name, '缺少必填字段');
         continue;
       }
       names.push(quoted);
       try { values.push(sqliteTransferLiteral(value, field, data.sqliteTypes?.[index]?.[column])); }
-      catch (error) { throw new Error(`第 ${index + 1} 行 ${field.name}：${error.message}`); }
+      catch (error) { throw new ImportCellError(index, column, field.name, error.message); }
     }
     const columns = names.join(', ');
     const prefix = index && !individual ? ';\n' : '';
@@ -97,8 +97,7 @@ export function sqliteInserts(data, selected, table, required, individual = fals
       chunk = `${start}(${values.join(', ')})`;
     }
     previous = columns;
-    bytes += encoder.encode(chunk).length;
-    if (bytes > 8 * 1024 * 1024) throw new Error('生成的 SQL 超过 8 MiB，请拆分文件后导入');
+    budget.add(chunk);
     chunks.push(chunk);
   }
   return individual ? chunks : chunks.join('') + ';';

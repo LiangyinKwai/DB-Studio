@@ -382,6 +382,19 @@ body .sql-summary-only .result-tabs { height: 30px; }
   color: var(--accent-muted); font: 12px system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
 .summary-preview button:hover { text-decoration: underline; }
+/* Keep the SQL, diagnostic and both actions visible beside the two sidebars. */
+@container (max-width: 790px) {
+  .query-summary.has-failure .summary-time { width: 80px; }
+  .query-summary.has-failure .summary-status { width: 56px; }
+  .query-summary.has-failure :is(th, td):not(:first-child) { padding-inline: 8px; }
+  .query-summary.has-failure .summary-preview {
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    padding-block: 5px;
+  }
+  .query-summary.has-failure .summary-preview .selectable-text { flex: 0 0 100%; }
+  .query-summary.has-failure .summary-preview button:first-of-type { padding-left: 0; }
+}
 body .execution-details-dialog { width: min(660px, calc(100vw - 48px)); }
 body .execution-details-dialog .dialog-header { margin-bottom: 0; }
 .execution-details-dialog .dialog-header p { margin: 4px 0 0; color: var(--app-muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -578,6 +591,36 @@ body .connection-form { gap: 16px; }
 body .connection-form label, body .driver-label { font-size: 12px; }
 body .connection-form input { height: 37px; border-radius: 6px; }
 body .connection-form input[type="checkbox"] { width: 14px; height: 14px; }
+/* Keep connection actions reachable while long certificate or connection
+   errors scroll with the fields, including on the minimum-height window. */
+body #connectionModal { --dialog-inset: 26px; max-height: calc(100dvh - 36px); padding: 0; overflow: hidden; }
+#connectionForm { display: flex; flex-direction: column; max-height: calc(100dvh - 40px); }
+#connectionForm > :is(.dialog-header,.dialog-actions) { flex: none; margin-inline: var(--dialog-inset); }
+#connectionForm > .dialog-header { padding-top: var(--dialog-inset); margin-bottom: 16px; }
+#connectionForm > .dialog-actions { padding-bottom: var(--dialog-inset); margin-top: 16px; }
+#connectionModal .connection-form {
+  grid-template-columns: minmax(0, 1fr) minmax(185px, .9fr); column-gap: 13px;
+  min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px var(--dialog-inset);
+}
+#connectionModal .connection-form > :not(.connection-name,.driver-field) { grid-column: 1 / -1; }
+#connectionModal .connection-name, #connectionModal .driver-field { min-width: 0; }
+#connectionModal .driver-picker-trigger { height: 37px; }
+#connectionModal .driver-picker-menu { left: auto; width: max(100%, 240px); }
+#connectionFeedback:empty,
+#connectionModal .connection-form:has(> #connectionFeedback:not(:empty)) .connection-security-note { display: none; }
+body #connectionTlsField { display: flex; align-items: center; gap: 8px; min-height: 24px; cursor: pointer; }
+body #connectionTlsField input { margin: 0; }
+body #connectionTlsMode { margin-left: auto; font: 11px ui-monospace, monospace; color: var(--accent-muted); }
+body #connectionCaField { min-width: 0; }
+body .connection-ca-row { margin-left: 12px; gap: 7px; }
+body .connection-ca-row input { height: 32px; margin: 0; font-size: 12px; text-overflow: ellipsis; }
+body .connection-ca-row button { height: 32px; font-size: 12px; }
+@media (max-height: 760px) {
+  body #connectionModal { --dialog-inset: 18px; }
+  body #connectionModal .dialog-header { margin-bottom: 12px; }
+  body #connectionModal .connection-form { gap: 10px; }
+  body #connectionModal .dialog-actions { margin-top: 12px; padding-top: 12px; }
+}
 body .create-object-dialog .dialog-actions,
 body .create-object-dialog .structure-sql-preview { margin-top: 0; }
 body .create-object-dialog .dialog-feedback:empty { display: none; }
@@ -703,6 +746,15 @@ body .view-editor .definition { max-height: 180px; overflow: auto; }
 .object-properties dt { color: var(--app-muted); }
 .object-properties dd { margin: 0; overflow-wrap: anywhere; }
 
+.cm-content .sql-error-point {
+  display: inline-block;
+  height: 1em;
+  width: 3px;
+  border-radius: 2px;
+  vertical-align: text-bottom;
+  background: var(--error);
+  pointer-events: none;
+}
 .cm-content .sql-failed-statement {
   background: var(--error-bg);
   text-decoration: underline wavy var(--error);
@@ -763,7 +815,11 @@ body .routine-editor .primary-btn kbd { margin-left: 8px; }
 .sqlite-file-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .sqlite-file-row input { min-width: 0; flex: 1; }
 #connectionDriverMenu { max-height: min(260px, 45vh); overflow-y: auto; }
-#connectionModal.sqlite-driver .connection-form { min-height: 300px; align-content: start; }
+#connectionModal.sqlite-driver .connection-form { min-height: min(300px, calc(100dvh - 230px)); align-content: start; }
+@media (max-width: 500px) {
+  #connectionModal .connection-form { grid-template-columns: minmax(0, 1fr); }
+  #connectionModal .driver-picker-menu { width: 100%; }
+}
 #connectionModal [hidden] { display: none !important; }
 
 /* SQLite has no inline comment field or table comment in its DDL. */

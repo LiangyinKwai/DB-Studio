@@ -1,14 +1,14 @@
 import {
   createElement, Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container,
-  ShieldCheck, CircleCheck, CircleAlert, X, WandSparkles, LoaderCircle,
+  ShieldCheck, CircleCheck, CircleAlert, X, WandSparkles, LoaderCircle, Clock3,
   GitCompareArrows, Undo2, Check, LockKeyhole, Eye, Table2, FlaskConical,
-  ChevronRight, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
+  ChevronLeft, ChevronRight, LocateFixed, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 } from 'lucide';
 
 const icons = {
   Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container, ShieldCheck, CircleCheck,
-  CircleAlert, X, WandSparkles, LoaderCircle, GitCompareArrows, Undo2, Check, LockKeyhole,
-  Eye, Table2, FlaskConical, ChevronRight, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
+  CircleAlert, X, WandSparkles, LoaderCircle, Clock3, GitCompareArrows, Undo2, Check, LockKeyhole,
+  Eye, Table2, FlaskConical, ChevronLeft, ChevronRight, LocateFixed, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 };
 
 export function icon(name, size = 15) {
@@ -71,6 +71,7 @@ export function modal({ className, title, subtitle, symbol, body, actions }) {
   find('.kb-symbol').append(icon(symbol, 20));
   find('h2').textContent = title;
   find('.kb-title p').textContent = subtitle;
+  find('.kb-title p').title = subtitle;
   fillIcons(dialog);
   let preventClose = false;
   dialog.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => {
@@ -89,12 +90,29 @@ export function modal({ className, title, subtitle, symbol, body, actions }) {
   return { dialog, find, show, lock };
 }
 
-export function renderTable(host, columns, rows, { numbers = false, limit = 500, start = 1 } = {}) {
+// Keep SQL NULL and DEFAULT distinct from file text, including enum labels.
+// Clip before quoting so a large cell never produces a second large string.
+export function tableValue(value, { kind = 'plain', limit = 500 } = {}) {
+  if (value === null) return 'NULL';
+  if (value === undefined) return 'DEFAULT';
+  if (kind === 'sample' && Number.isSafeInteger(value?.binaryBytes)) return `BLOB · ${value.binaryBytes} B`;
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  let end = Math.min(limit, text.length);
+  if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end--;
+  let prefix = text.slice(0, end);
+  if (typeof value === 'string' && kind !== 'plain' &&
+      (/^(?:NULL|DEFAULT|空字符串|默认值)?$/i.test(prefix) || /^"|^\s|\s$|^BLOB · /.test(prefix) ||
+       (kind === 'sample' && /[\n\r\t]/.test(prefix)))) prefix = JSON.stringify(prefix);
+  return prefix + (end === text.length ? '' : '…');
+}
+
+export function renderTable(host, columns, rows, { numbers = false, limit, start = 1, kind } = {}) {
   const grid = element('table');
   const head = grid.createTHead().insertRow();
   if (numbers) head.append(element('th', '#', 'kb-num'));
   for (const column of columns) {
     const th = element('th', column);
+    th.scope = 'col';
     th.title = column;
     head.append(th);
   }
@@ -103,13 +121,50 @@ export function renderTable(host, columns, rows, { numbers = false, limit = 500,
     const tr = tbody.insertRow();
     if (numbers) tr.insertCell().append(element('span', String(index + start), 'kb-num'));
     row.forEach(value => {
-      const text = value === null ? 'NULL' : value === undefined ? 'DEFAULT' :
-        typeof value === 'object' ? JSON.stringify(value) : String(value);
       const cell = tr.insertCell();
-      if (value == null) cell.classList.add('kb-empty');
-      cell.textContent = text.length <= limit ? text : text.slice(0, limit) + '…';
-      cell.title = cell.textContent;
+      if (value == null || (kind === 'sample' && typeof value === 'object')) cell.classList.add('kb-empty');
+      cell.textContent = tableValue(value, { kind, limit });
+      cell.title = value === null ? 'SQL NULL' : value === undefined ? '使用默认值' : cell.textContent;
     });
   });
   host.replaceChildren(grid);
+}
+
+// One-based navigation shared by local record and field reviews. A
+// boundary button remains focusable for keyboard and screen-reader users.
+export function reviewPager(host, { previous, jump, next }, go) {
+  let page = 1, pages = 1;
+  const input = element('input');
+  input.type = 'number';
+  input.min = input.step = '1';
+  input.setAttribute('aria-label', jump);
+  const count = element('span');
+  function select(value) {
+    if (Number.isInteger(value) && value > 0 && value <= pages && value !== page) go(value);
+    input.value = page;
+  }
+  const prev = button('', 'ChevronLeft', () => select(page - 1));
+  const following = button('', 'ChevronRight', () => select(page + 1));
+  prev.dataset.prev = following.dataset.next = '';
+  prev.setAttribute('aria-label', previous);
+  following.setAttribute('aria-label', next);
+  input.addEventListener('change', () => select(input.valueAsNumber));
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      select(input.valueAsNumber);
+      input.select();
+    }
+  });
+  host.append(prev, input, count, following);
+  return (index, total) => {
+    page = index;
+    pages = total;
+    host.hidden = pages <= 1;
+    prev.setAttribute('aria-disabled', String(index === 1));
+    following.setAttribute('aria-disabled', String(index === pages));
+    input.value = index;
+    input.max = pages;
+    count.textContent = `/ ${pages.toLocaleString()}`;
+  };
 }

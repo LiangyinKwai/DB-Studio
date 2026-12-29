@@ -2,33 +2,12 @@
 //! this includes its prefix and suffix. Never replay partially committed batches.
 use super::source::db_error;
 use super::{Job, Result};
-use crate::{
-    mysql_sql::{self, words_mode},
-    transaction_script::{End, ScriptError},
-};
+use crate::mysql_sql::words_mode;
+use crate::preview::sample::{SampleInfo, SAMPLE_COLUMNS, SAMPLE_ROWS};
+use crate::preview::script::{self, Program};
+use crate::preview::Patch;
 use mysql_async::{prelude::Queryable, Conn};
-use serde::Deserialize;
 use serde_json::{json, Value};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Patch {
-    from: usize,
-    to: usize,
-    sql: String,
-    number: usize,
-    transaction_script: bool,
-    read_only: bool,
-    sql_mode: String,
-}
-pub(super) struct Program {
-    statements: Vec<String>,
-    target: usize,
-    offset: usize,
-    rollback: bool,
-    read_only: bool,
-    pub writes: bool,
-}
 
 fn kind(sql: &str, no_backslash: bool, original: bool) -> Result<&'static str> {
     let words = words_mode(sql, no_backslash);
@@ -74,97 +53,9 @@ fn kind(sql: &str, no_backslash: bool, original: bool) -> Result<&'static str> {
 }
 
 pub(super) fn compile(sql: &str, patch: &Patch, sql_mode: &str) -> Result<Program> {
-    if patch.sql_mode != sql_mode {
-        return Err("SQL 模式已变化，请重新执行原语句获取诊断".into());
-    }
-    if sql.len() > 1024 * 1024
-        || patch.sql.len() > 256 * 1024
-        || patch.sql.trim().is_empty()
-        || patch.from >= patch.to
-        || sql.contains('\0')
-        || patch.sql.contains('\0')
-        || patch.number == 0
-    {
-        return Err("修复范围无效，或脚本超过 1 MiB、草稿超过 256 KiB".into());
-    }
-    let mode = sql_mode.split(',').any(|s| s == "NO_BACKSLASH_ESCAPES");
-    let bounds = "修复只能替换一条完整 SQL，请重新执行原语句";
-    let (original, begin, end, statements, offset, rollback) = if patch.transaction_script {
-        if patch.read_only {
-            return Err(bounds.into());
-        }
-        let (parts, exit) = mysql_sql::transaction_statements(sql, mode).map_err(|e| e.message)?;
-        if parts.len() > 102 || patch.number < 2 || patch.number >= parts.len() {
-            return Err("请选择完整事务中的一条语句，事务正文最多 100 条".into());
-        }
-        let pos = ScriptError::from(String::new())
-            .at(sql, &parts, patch.number - 1, true)
-            .statement
-            .ok_or(bounds)?;
-        if patch.from != pos.from || patch.to != pos.to {
-            return Err(bounds.into());
-        }
-        let old = parts[patch.number - 1];
-        let body = &parts[1..parts.len() - 1];
-        (
-            old,
-            pos.from,
-            pos.to,
-            body.to_vec(),
-            1,
-            exit == End::Rollback,
-        )
-    } else {
-        if patch.number != 1 || patch.from != 0 || patch.to != sql.encode_utf16().count() {
-            return Err(bounds.into());
-        }
-        let parts = mysql_sql::preview_statements(sql, mode)?;
-        if parts.len() != 1 {
-            return Err("非事务批次可能已有语句提交，不能重复预演".into());
-        }
-        (sql, 0, patch.to, parts, 0, false)
-    };
-    let position = patch.number - 1 - offset;
-    let to_byte = |target| {
-        let mut n = 0;
-        for (i, ch) in sql.char_indices() {
-            if n == target {
-                return Ok(i);
-            }
-            n += ch.len_utf16();
-        }
-        if n == target {
-            Ok(sql.len())
-        } else {
-            Err(bounds)
-        }
-    };
-    let range = &sql[to_byte(begin)?..to_byte(end)?];
-    if range == patch.sql || range.ends_with(';') != patch.sql.ends_with(';') {
-        return Err(bounds.into());
-    }
-    let replacement = mysql_sql::preview_statements(&patch.sql, mode)?;
-    if replacement.len() != 1 || kind(original, mode, true)? != kind(replacement[0], mode, false)? {
-        return Err(bounds.into());
-    }
-    let mut body = Vec::new();
-    let mut writes = false;
-    for (i, old) in statements.into_iter().enumerate() {
-        let candidate = if i == position { replacement[0] } else { old };
-        let verb = kind(candidate, mode, false)?;
-        writes |= verb != "query";
-        if patch.read_only && writes {
-            return Err("只读模式下不能预演写入".into());
-        }
-        body.push(candidate.to_owned());
-    }
-    Ok(Program {
-        statements: body,
-        target: position,
-        offset,
-        rollback,
-        read_only: patch.read_only,
-        writes,
+    let no_backslash = sql_mode.split(',').any(|s| s == "NO_BACKSLASH_ESCAPES");
+    script::compile(sql, patch, Some(sql_mode), |s, original| {
+        kind(s, no_backslash, original)
     })
 }
 
@@ -190,11 +81,12 @@ impl Program {
             }
             conn.close(statement).await.map_err(fail)?;
             let mut result = conn.query_iter(sql).await.map_err(fail)?;
+            let mut sample = SampleInfo::new(result.columns_ref().len());
             let columns: Vec<_> = result
                 .columns_ref()
                 .iter()
-                .take(8)
-                .map(|c| c.name_str().chars().take(160).collect::<String>())
+                .take(SAMPLE_COLUMNS)
+                .map(|c| sample.text(&c.name_str()))
                 .collect();
             let changed = if columns.is_empty() {
                 result.affected_rows()
@@ -204,8 +96,8 @@ impl Program {
             let mut rows = Vec::new();
             let mut returned = 0;
             while let Some(row) = result.next().await.map_err(fail)? {
-                if index == self.target && rows.len() < 5 {
-                    rows.push(crate::mysql::sample_row(&row, columns.len()));
+                if index == self.target && rows.len() < SAMPLE_ROWS {
+                    rows.push(crate::mysql::sample_row(&row, columns.len(), &mut sample));
                 }
                 returned += 1;
             }
@@ -220,7 +112,7 @@ impl Program {
             if index == self.target {
                 report = json!({"number":number,"statements":self.statements.len()+self.offset*2,
                     "rolledBack":self.rollback,"schemaChanged":false,"columns":columns,"rows":rows,
-                    "returned":returned,"truncated":false,"changed":changed});
+                    "returned":returned,"truncated":false,"changed":changed,"sample":sample});
             }
         }
         conn.query_drop(if self.rollback { "ROLLBACK" } else { "COMMIT" })

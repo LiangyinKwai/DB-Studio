@@ -13,14 +13,19 @@ use std::{
 };
 use tauri::{command, AppHandle, Manager, State};
 use tokio::time::timeout;
-use tokio_postgres::{CancelToken, Client, NoTls};
+use postgres_connection::{connect as connect_postgres, CancelToken, Client};
 
 mod ai;
 mod catalog;
 mod clipboard;
+mod connection_activity;
 mod mysql;
 mod mysql_sql;
 mod mysql_preview;
+mod postgres_connection;
+mod postgres_preview;
+mod preview;
+mod preview_docker;
 mod query;
 mod query_context;
 #[path = "redis.rs"]
@@ -64,6 +69,8 @@ struct ConnectionProfile {
     redis_db: Option<i64>,
     #[serde(default)]
     redis_ca_cert_path: Option<String>,
+    #[serde(default, alias = "sslrootcert", alias = "postgres_ca_cert_path", skip_serializing_if = "Option::is_none")]
+    postgres_ca_cert_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sqlite_path: Option<String>,
 }
@@ -281,13 +288,15 @@ impl RedisConsoleSession {
     }
 }
 
-type OperationGates = Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+type OperationGates = connection_activity::Gates<tokio::sync::Mutex<()>>;
 
 #[derive(Default)]
 struct BackendState {
     ai: ai::Service,
     mysql_previews: mysql_preview::Service,
+    postgres_previews: postgres_preview::Service,
     profile_updates: tokio::sync::Mutex<()>,
+    profile_gates: connection_activity::ProfileGates,
     sqlite: sqlite::Sessions,
     /// Long-lived connections are owned by application state. Query commands
     /// use a short-lived session so each query has an independent transaction
@@ -397,6 +406,7 @@ fn env_profile() -> Option<(ConnectionProfile, String)> {
             tls: false,
             redis_db: None,
             redis_ca_cert_path: None,
+            postgres_ca_cert_path: env::var("PGSSLROOTCERT").ok(),
             sqlite_path: None,
         },
         password,
@@ -471,41 +481,6 @@ fn find_profile(
     Ok((profile, password))
 }
 
-async fn connect_postgres(profile: &ConnectionProfile, password: &str) -> Result<Client, String> {
-    if !profile.ssl_mode.eq_ignore_ascii_case("disable") {
-        return Err("当前版本只支持 ssl_mode=disable".into());
-    }
-    if profile.host.trim().is_empty()
-        || profile.port == 0
-        || profile.database.trim().is_empty()
-        || profile.user.trim().is_empty()
-    {
-        return Err("数据库连接参数不完整".into());
-    }
-    let mut config = tokio_postgres::Config::new();
-    // NoTls alone does not force tokio-postgres' default `prefer` mode off. Set
-    // the mode explicitly so an SSL-capable server cannot trigger a TLS error
-    // for a profile that was saved with ssl_mode=disable.
-    config
-        .host(&profile.host)
-        .port(profile.port)
-        .dbname(&profile.database)
-        .user(&profile.user)
-        .password(password)
-        .ssl_mode(tokio_postgres::config::SslMode::Disable)
-        .connect_timeout(CONNECT_TIMEOUT);
-    let (client, connection) = timeout(CONNECT_TIMEOUT, config.connect(NoTls))
-        .await
-        .map_err(|_| "连接数据库超时（10 秒）".to_string())?
-        .map_err(|error| postgres_error("连接数据库失败", &error))?;
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = connection.await {
-            eprintln!("PostgreSQL connection error: {error}");
-        }
-    });
-    Ok(client)
-}
-
 fn postgres_error(context: &str, error: &tokio_postgres::Error) -> String {
     if error.is_closed() || error.code().is_some_and(|code| code.code().starts_with("08") || matches!(code.code(), "57P01" | "57P02" | "57P03")) {
         return format!("[PG_CONNECTION_LOST] {context}：{error}");
@@ -569,6 +544,7 @@ async fn mysql_pool_for_database(
     connection_id: &str,
     database: Option<&str>,
 ) -> Result<Arc<mysql_async::Pool>, String> {
+    let _access = state.access_profile(connection_id)?;
     let (mut profile, password) = find_profile(app, state, connection_id)?;
     if !profile.mysql_protocol() {
         return Err("当前连接不是 MySQL 驱动".into());
@@ -644,6 +620,7 @@ async fn catalog_client_for_database(
     connection_id: &str,
     database: Option<&str>,
 ) -> Result<Arc<Client>, String> {
+    let _access = state.access_profile(connection_id)?;
     let (mut profile, password) = find_profile(app, state, connection_id)?;
     let database = database
         .filter(|value| !value.trim().is_empty())
@@ -685,23 +662,10 @@ async fn postgres_operation_guard(state: &BackendState, key: &str) -> Result<tok
     operation_guard(&state.postgres_operation_gates, key, "PostgreSQL").await
 }
 
-// Waiters and lock holders keep the gate alive. The registry itself must not
-// retain one lock for every database visited during a long desktop session.
 async fn operation_guard(
     registry: &OperationGates, key: &str, driver: &str,
 ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-    let gate = {
-        let mut gates = registry.lock().map_err(|error| state_error("读取数据库操作锁失败", error))?;
-        gates.retain(|_, gate| gate.strong_count() > 0);
-        match gates.get(key).and_then(std::sync::Weak::upgrade) {
-            Some(gate) => gate,
-            None => {
-                let gate = Arc::new(tokio::sync::Mutex::new(()));
-                gates.insert(key.to_string(), Arc::downgrade(&gate));
-                gate
-            }
-        }
-    };
+    let gate = connection_activity::gate(registry, key)?;
     timeout(QUERY_TIMEOUT, gate.lock_owned()).await.map_err(|_| timeout_error(&format!("等待 {driver} 数据库操作")))
 }
 
@@ -783,29 +747,34 @@ fn redis_connection_key(connection_id: &str, default_database: i64, database: i6
     }
 }
 
+// The shared browser connection must stay on the same profile through
+// lookup, a possible reconnect and the end of the command.
+struct RedisClient {
+    connection: Arc<tokio::sync::Mutex<redis::aio::MultiplexedConnection>>,
+    database: i64,
+    _access: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
 async fn redis_client_for(
     app: &AppHandle,
     state: &BackendState,
     connection_id: &str,
     database: Option<i64>,
-) -> Result<Arc<tokio::sync::Mutex<redis::aio::MultiplexedConnection>>, String> {
+) -> Result<RedisClient, String> {
+    let access = state.access_profile(connection_id)?;
     let (profile, password) = find_profile(app, state, connection_id)?;
     if profile.driver != "redis" {
         return Err("当前连接不是 Redis 驱动".into());
     }
     let (default_database, database) = selected_redis_database(&profile, database)?;
     let key = redis_connection_key(connection_id, default_database, database);
-    if let Some(client) = state
-        .redis_connections
-        .lock()
+    let cached = state.redis_connections.lock()
         .map_err(|error| state_error("读取 Redis 连接状态失败", error))?
-        .get(&key)
-        .cloned()
-    {
-        return Ok(client);
-    }
-    let client = Arc::new(tokio::sync::Mutex::new(
-        redis_adapter::connect(
+        .get(&key).cloned();
+    let connection = if let Some(client) = cached {
+        client
+    } else {
+        let client = redis_adapter::connect(
             &profile.host,
             profile.port,
             database,
@@ -813,15 +782,13 @@ async fn redis_client_for(
             &password,
             profile.tls,
             profile.redis_ca_cert_path.as_deref(),
-        )
-        .await?,
-    ));
-    state
-        .redis_connections
-        .lock()
-        .map_err(|error| state_error("保存 Redis 连接状态失败", error))?
-        .insert(key, client.clone());
-    Ok(client)
+        ).await?;
+        // A concurrent first read may already have opened this database.
+        state.redis_connections.lock()
+            .map_err(|error| state_error("保存 Redis 连接状态失败", error))?
+            .entry(key).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(client))).clone()
+    };
+    Ok(RedisClient { connection, database, _access: access })
 }
 
 async fn reconnect_redis(
@@ -848,13 +815,18 @@ async fn redis_console_client_for(
     if console_id.trim().is_empty() {
         return Err("Redis 控制台缺少会话标识".into());
     }
+    let access = state.access_profile(connection_id)?;
     let (profile, password) = find_profile(app, state, connection_id)?;
     if profile.driver != "redis" {
         return Err("当前连接不是 Redis 驱动".into());
     }
     let (_, database) = selected_redis_database(&profile, database)?;
     let key = redis_console_key(connection_id, console_id);
-    redis_console_client_with(state, &key, || async {
+    // Disconnect must see the reservation before it can replace this
+    // profile, but must still be able to cancel a pending socket or BLPOP.
+    let session = reserve_redis_console(state, &key)?;
+    drop(access);
+    connect_reserved_console(state, &key, session, || async {
         redis_adapter::connect(
             &profile.host,
             profile.port,
@@ -879,15 +851,17 @@ async fn run_redis_console_operation<T>(
     }
 }
 
-async fn redis_console_client_with<F, Fut>(
-    state: &BackendState, key: &str, connect: F,
-) -> Result<(Arc<tokio::sync::Mutex<redis::aio::MultiplexedConnection>>, Arc<RedisConsoleSession>), String>
-where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<redis::aio::MultiplexedConnection, String>> {
-    // Reserve the lifecycle before awaiting the socket, so close can cancel
-    // connections still being established as well as running commands.
+fn reserve_redis_console(state: &BackendState, key: &str) -> Result<Arc<RedisConsoleSession>, String> {
     let session = state.redis_console_sessions.lock()
         .map_err(|error| state_error("读取 Redis 控制台状态失败", error))?
         .entry(key.to_string()).or_default().clone();
+    Ok(session)
+}
+
+async fn connect_reserved_console<F, Fut>(
+    state: &BackendState, key: &str, session: Arc<RedisConsoleSession>, connect: F,
+) -> Result<(Arc<tokio::sync::Mutex<redis::aio::MultiplexedConnection>>, Arc<RedisConsoleSession>), String>
+where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<redis::aio::MultiplexedConnection, String>> {
     let client = run_redis_console_operation(&session, async {
         let _connecting = session.connecting.lock().await;
         if let Some(client) = state.redis_console_connections.lock()
@@ -1008,7 +982,7 @@ async fn save_text_file(file_name: String, contents: String) -> Result<bool, Str
 }
 
 #[command]
-async fn choose_redis_ca_file() -> Result<Option<String>, String> {
+async fn choose_connection_ca_file() -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(|| {
         Ok(rfd::FileDialog::new()
             .add_filter("PEM certificate", &["pem", "crt", "cer"])
@@ -1077,8 +1051,11 @@ async fn save_connection(
                 "PostgreSQL 连接需要数据库和用户名".into()
             });
         }
-        if profile.driver == "postgres" && !profile.ssl_mode.eq_ignore_ascii_case("disable") {
-            return Err("当前版本只支持 sslMode=disable".into());
+        if profile.driver == "postgres" {
+            profile.tls = postgres_connection::verified(&profile)?;
+            profile.ssl_mode = if profile.tls { "verify-full" } else { "disable" }.into();
+            profile.postgres_ca_cert_path = profile.postgres_ca_cert_path
+                .filter(|path| profile.tls && !path.trim().is_empty());
         }
     } else if profile.driver == "redis" {
         let database = redis_database(&profile)?;
@@ -1088,6 +1065,7 @@ async fn save_connection(
         return Err("不支持此数据库类型".into());
     }
     let _update = state.profile_updates.lock().await;
+    let _edit = state.edit_profile(&profile.id)?;
     let mut profiles = read_profiles(&app)?;
     let existing = profiles.iter().find(|item| item.id == profile.id);
     if existing.is_some_and(|old| (old.driver == "sqlite") != (profile.driver == "sqlite")) {
@@ -1177,6 +1155,7 @@ async fn delete_connection(
         return Err("环境变量连接不能删除".into());
     }
     let _update = state.profile_updates.lock().await;
+    let _edit = state.edit_profile(&connection_id)?;
     let mut profiles = read_profiles(&app)?;
     let Some(existing) = profiles.iter().find(|profile| profile.id == connection_id) else {
         return Ok(false);
@@ -1206,6 +1185,7 @@ async fn connect_connection(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<ConnectionStatus, String> {
+    let _access = state.access_profile(&connection_id)?;
     // A probe of the old path must not resurrect a replaced SQLite session.
     let profile_guard = state.profile_updates.lock().await;
     let (profile, password) = find_profile(&app, &state, &connection_id)?;
@@ -1311,6 +1291,8 @@ fn remove_connection_entries<T>(
 }
 
 async fn disconnect_clients(state: &BackendState, connection_id: &str) -> Result<(), String> {
+    state.postgres_previews.discard_sources(|source| source.id == connection_id)?;
+    state.mysql_previews.discard_sources(|source| source.id == connection_id)?;
     state.sqlite.disconnect(connection_id).await?;
     remove_connection_entries(&state.connections, connection_id, "清理连接状态失败")?;
     remove_connection_entries(
@@ -1355,6 +1337,7 @@ async fn disconnect_connection(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<ConnectionStatus, String> {
+    let _exclusive = state.lock_profile(&connection_id)?;
     disconnect_clients(&state, &connection_id).await?;
     Ok(ConnectionStatus {
         connection_id,
@@ -1370,6 +1353,7 @@ async fn connection_status(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<ConnectionStatus, String> {
+    let _access = state.access_profile(&connection_id)?;
     if let Some(status) = state.sqlite.status(&connection_id).await? {
         return Ok(status);
     }
@@ -1474,7 +1458,7 @@ async fn list_redis_keys(
     count: Option<usize>,
 ) -> Result<redis_adapter::RedisKeyPage, String> {
     let client = redis_client_for(&app, &state, &connection_id, database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_adapter::scan_with_reconnect(&mut client, cursor, pattern.as_deref().unwrap_or(""), count.unwrap_or(200),
         || reconnect_redis(&app, &state, &connection_id, database)).await
 }
@@ -1485,13 +1469,9 @@ async fn list_redis_databases(
     state: State<'_, BackendState>,
     connection_id: String,
 ) -> Result<Vec<redis_adapter::RedisDatabaseInfo>, String> {
-    let (profile, _) = find_profile(&app, &state, &connection_id)?;
-    if profile.driver != "redis" {
-        return Err("当前连接不是 Redis 驱动".into());
-    }
-    let database = redis_database(&profile)?;
     let client = redis_client_for(&app, &state, &connection_id, None).await?;
-    let mut client = client.lock().await;
+    let database = client.database;
+    let mut client = client.connection.lock().await;
     redis_adapter::databases_with_reconnect(&mut client, database,
         || reconnect_redis(&app, &state, &connection_id, None)).await
 }
@@ -1505,7 +1485,7 @@ async fn get_redis_ttl(
     key: String,
 ) -> Result<i64, String> {
     let client = redis_client_for(&app, &state, &connection_id, database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_adapter::get_ttl(&mut client, &key).await
 }
 
@@ -1518,7 +1498,7 @@ async fn get_redis_value(
     key: String,
 ) -> Result<redis_adapter::RedisValueResponse, String> {
     let client = redis_client_for(&app, &state, &connection_id, database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_adapter::get_value(&mut client, &key).await
 }
 
@@ -1562,7 +1542,7 @@ async fn execute_redis_command(
         }).await;
     }
     let client = redis_client_for(&app, &state, &request.connection_id, database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_adapter::execute_command(&mut client, &request.sql).await
 }
 
@@ -1578,7 +1558,7 @@ async fn delete_redis_key(
     let read_only = read_only.unwrap_or(true);
     redis_mutation::require_write(read_only)?;
     let client = redis_client_for(&app, &state, &connection_id, database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::delete_key(&mut client, &key, read_only).await
 }
 
@@ -1590,7 +1570,7 @@ async fn rename_redis_key(
 ) -> Result<bool, String> {
     redis_mutation::require_write(request.read_only)?;
     let client = redis_client_for(&app, &state, &request.connection_id, request.database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::rename_key(
         &mut client,
         &request.key,
@@ -1608,7 +1588,7 @@ async fn create_redis_key(
 ) -> Result<(), String> {
     redis_mutation::require_write(request.draft.read_only)?;
     let client = redis_client_for(&app, &state, &request.connection_id, request.database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::create_key(&mut client, &request.draft).await
 }
 
@@ -1617,7 +1597,7 @@ async fn copy_redis_key(app: AppHandle, state: State<'_, BackendState>, request:
     let target = request.target;
     redis_mutation::require_write(target.read_only)?;
     let client = redis_client_for(&app, &state, &target.connection_id, target.database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::copy_key(&mut client, &target.key, &target.new_key, request.preserve_ttl, target.read_only).await
 }
 
@@ -1629,7 +1609,7 @@ async fn save_redis_cell(
 ) -> Result<(), String> {
     redis_mutation::require_write(request.edit.read_only)?;
     let client = redis_client_for(&app, &state, &request.connection_id, request.database).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::save_cell(&mut client, &request.edit).await
 }
 
@@ -1637,7 +1617,7 @@ async fn save_redis_cell(
 async fn operate_redis_key(app: AppHandle, state: State<'_, BackendState>, request: RedisKeyOperationRequest) -> Result<(), String> {
     redis_mutation::require_write(request.edit.read_only)?;
     let client = redis_client_for(&app, &state, &request.connection_id, Some(request.database)).await?;
-    let mut client = client.lock().await;
+    let mut client = client.connection.lock().await;
     redis_mutation::operate_key(&mut client, &request.edit).await
 }
 
@@ -1862,6 +1842,7 @@ async fn begin_transaction(
     connection_id: String,
     database: Option<String>,
 ) -> Result<bool, String> {
+    let _access = state.access_profile(&connection_id)?;
     // Serialize BEGIN with profile edits so they cannot discard a new transaction.
     let profile_guard = state.profile_updates.lock().await;
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
@@ -1904,6 +1885,7 @@ async fn commit_transaction(
     connection_id: String,
     database: Option<String>,
 ) -> Result<bool, String> {
+    let _access = state.access_profile(&connection_id)?;
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
     if profile.driver == "sqlite" {
         return state.sqlite.finish(&profile, database.as_deref(), true).await;
@@ -1951,6 +1933,7 @@ async fn rollback_transaction(
     connection_id: String,
     database: Option<String>,
 ) -> Result<bool, String> {
+    let _access = state.access_profile(&connection_id)?;
     let (profile, _) = find_profile(&app, &state, &connection_id)?;
     if profile.driver == "sqlite" {
         return state.sqlite.finish(&profile, database.as_deref(), false).await;
@@ -1985,7 +1968,14 @@ async fn rollback_transaction(
 #[serde(untagged)]
 enum MutationError {
     Message(String),
+    Postgres(query::Failure),
     Script(transaction_script::ScriptError),
+}
+
+impl From<query::Failure> for MutationError {
+    fn from(error: query::Failure) -> Self {
+        if error.sql_offset.is_some() { Self::Postgres(error) } else { Self::Message(error.message) }
+    }
 }
 
 impl From<String> for MutationError {
@@ -2000,6 +1990,7 @@ impl MutationError {
     fn message(&self) -> &str {
         match self {
             Self::Message(message) => message,
+            Self::Postgres(error) => &error.message,
             Self::Script(error) => &error.message,
         }
     }
@@ -2014,33 +2005,14 @@ async fn execute_mutation_with_client(
     transaction_already_open: bool,
     transaction_script: bool,
 ) -> Result<QueryResponse, MutationError> {
-    let active = ActiveQuery {
-        token: client.cancel_token(),
-        cancelled: Arc::new(AtomicBool::new(false)),
-        live: Arc::new(tokio::sync::Mutex::new(true)),
-    };
-    {
-        let mut queries = state
-            .queries
-            .lock()
-            .map_err(|error| state_error("注册查询失败", error))?;
-        if queries.contains_key(query_id) {
-            return Err("相同 queryId 的查询仍在执行".into());
-        }
-        queries.insert(query_id.to_string(), active.clone());
-    }
+    let registration = state.register_postgres_query(client, query_id)?;
+    let active = &registration.active;
     let result = if transaction_script {
-        query::execute_transaction_script(client, sql, &active, query_id, started).await.map_err(MutationError::Script)
+        query::execute_transaction_script(client, sql, active, query_id, started).await.map_err(MutationError::Script)
     } else {
-        query::execute_write(client, sql, &active.cancelled, query_id, started, transaction_already_open).await.map_err(MutationError::Message)
+        query::execute_write(client, sql, &active.cancelled, query_id, started, transaction_already_open).await.map_err(MutationError::from)
     };
-    // Wait for any in-flight CancelRequest before this transaction can be
-    // reused. A cancel handler holding a stale query ID must not affect the
-    // next statement on the same PostgreSQL session.
-    *active.live.lock().await = false;
-    if let Ok(mut queries) = state.queries.lock() {
-        queries.remove(query_id);
-    }
+    registration.finish().await;
     // PostgreSQL does not acknowledge CancelRequest delivery. If cancellation
     // raced a successful response, end this managed transaction instead of
     // allowing a delayed packet to cancel its next user statement.
@@ -2048,6 +2020,73 @@ async fn execute_mutation_with_client(
         return Err("查询已取消".into());
     }
     result
+}
+
+// A dedicated connection keeps snapshot settings and cancellation independent
+// from the editor. Serialize against manual transactions on this database.
+async fn postgres_preview_client(
+    app: &AppHandle, state: &BackendState, target: &postgres_preview::Target,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, Client, ConnectionProfile), String> {
+    let key = transaction_key(&target.connection_id, Some(&target.database), "");
+    let guard = postgres_operation_guard(state, &key).await?;
+    let (mut profile, password) = find_profile(app, state, &target.connection_id)?;
+    target.validate(&profile)?;
+    if state.transactions.lock().map_err(|_| "读取事务状态失败")?.contains_key(&key) {
+        return Err("请先提交或回滚手动事务，再进行隔离预演或正式导入".into());
+    }
+    profile.database = target.database.clone();
+    let client = connect_postgres(&profile, &password).await?;
+    Ok((guard, client, profile))
+}
+
+#[command]
+async fn postgres_repair_context(
+    app: AppHandle, state: State<'_, BackendState>, target: postgres_preview::Target,
+) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
+    let (_guard, client, _profile) = postgres_preview_client(&app, &state, &target).await?;
+    timeout(QUERY_TIMEOUT, postgres_preview::repair_context(&client, &target))
+        .await.map_err(|_| timeout_error("读取 SQL 修复环境"))?
+}
+
+#[command]
+async fn postgres_preview_plan(
+    app: AppHandle, state: State<'_, BackendState>, target: postgres_preview::Target, tables: Vec<String>,
+) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
+    let (_guard, client, profile) = postgres_preview_client(&app, &state, &target).await?;
+    let source = postgres_preview::Source::bind(&profile, &target)?;
+    state.postgres_previews.plan(&client, source, tables).await
+}
+
+#[command]
+async fn preview_postgres(
+    app: AppHandle, state: State<'_, BackendState>, target: postgres_preview::Target, request: preview::Request,
+) -> Result<Value, MutationError> {
+    let _access = state.access_profile(&target.connection_id)?;
+    let (_guard, client, profile) = postgres_preview_client(&app, &state, &target).await?;
+    let source = postgres_preview::Source::bind(&profile, &target)?;
+    state.postgres_previews.run(&client, source, request).await.map_err(Into::into)
+}
+
+#[command]
+fn postgres_preview_progress(state: State<'_, BackendState>, query_id: String) -> Result<Value, String> {
+    state.postgres_previews.progress(&query_id)
+}
+
+#[command]
+fn discard_postgres_preview(state: State<'_, BackendState>, id: String) -> Result<(), String> {
+    state.postgres_previews.discard(&id)
+}
+
+#[command]
+async fn apply_postgres_import(
+    app: AppHandle, state: State<'_, BackendState>, target: postgres_preview::Target, confirmation: preview::Confirmation,
+) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
+    let (_guard, client, profile) = postgres_preview_client(&app, &state, &target).await?;
+    let source = postgres_preview::Source::bind(&profile, &target)?;
+    state.postgres_previews.apply(&client, source, confirmation).await
 }
 
 async fn mysql_preview_source(
@@ -2071,6 +2110,7 @@ async fn mysql_preview_source(
 async fn mysql_repair_context(
     app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target,
 ) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
     let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
     timeout(QUERY_TIMEOUT, mysql_preview::repair_context(&pool, &source))
         .await.map_err(|_| timeout_error("读取 SQL 修复环境"))?
@@ -2080,6 +2120,7 @@ async fn mysql_repair_context(
 async fn mysql_preview_plan(
     app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, tables: Vec<String>,
 ) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
     let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
     state.mysql_previews.plan(&pool, source, tables).await
 }
@@ -2088,6 +2129,7 @@ async fn mysql_preview_plan(
 async fn preview_mysql(
     app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, request: mysql_preview::Request,
 ) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
     let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
     state.mysql_previews.run(&pool, source, request).await
 }
@@ -2106,6 +2148,7 @@ fn discard_mysql_preview(state: State<'_, BackendState>, id: String) -> Result<(
 async fn apply_mysql_import(
     app: AppHandle, state: State<'_, BackendState>, target: mysql_preview::Target, confirmation: mysql_preview::Confirmation,
 ) -> Result<Value, String> {
+    let _access = state.access_profile(&target.connection_id)?;
     let (_guard, pool, source) = mysql_preview_source(&app, &state, &target).await?;
     state.mysql_previews.apply(&pool, source, confirmation).await
 }
@@ -2119,6 +2162,7 @@ async fn preview_sqlite_repair(
     request: QueryRequest,
     patch: sqlite::Patch,
 ) -> Result<sqlite::RepairPreview, MutationError> {
+    let _access = state.access_profile(&request.connection_id)?;
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
     state.sqlite.preview_repair(&profile, request, patch).await
 }
@@ -2130,6 +2174,7 @@ async fn preview_sqlite_import(
     request: QueryRequest,
     rows: Option<Vec<String>>,
 ) -> Result<sqlite::ImportPreview, MutationError> {
+    let _access = state.access_profile(&request.connection_id)?;
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
     state.sqlite.preview_import(&profile, request, rows).await
 }
@@ -2149,6 +2194,7 @@ async fn execute_mutation(
     if request.transaction_script && request.single_statement {
         return Err("单条 SQL 操作不能执行事务脚本".into());
     }
+    let _access = state.access_profile(&request.connection_id)?;
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
     if profile.driver == "sqlite" {
         return state.sqlite.execute(&profile, request, false).await;
@@ -2224,21 +2270,21 @@ async fn execute_mutation(
         if request.outside_transaction || request.single_statement || request.transaction_script {
             return Err("请先提交或回滚目标数据库的事务".into());
         }
-        let result = async {
-            let client = transaction.lock().await;
-            query_context::apply(&client, request.schema.as_deref()).await?;
-            execute_mutation_with_client(&state, &client, &request.sql, &query_id, started, true, false)
-                .await
-        }
-        .await;
+        let client = transaction.lock().await;
+        let (result, setup_failed) = match query_context::apply(&client, request.schema.as_deref()).await {
+            Ok(()) => (execute_mutation_with_client(&state, &client, &request.sql, &query_id, started, true, false).await, false),
+            Err(error) => (Err(MutationError::Message(error)), true),
+        };
         if let Err(error) = result {
-            // A timeout path already performed bounded cancel/cleanup and
-            // classified its outcome. Do not issue a second cancellation or
-            // turn an uncertain outcome into an unconditional rollback claim.
-            let cleanup = if error.message().contains("[TX_ROLLED_BACK]") || error.message().contains("[TX_MISSING]") {
+            // A statement timeout already handled cleanup. Only setup can
+            // time out before registering the operation. Never issue a
+            // second Stop after the editor's cancellation has completed.
+            let cleanup = if error.message().starts_with("[TX_ROLLED_BACK]") || error.message().starts_with("[TX_MISSING]") {
                 None
+            } else if setup_failed {
+                Some(query::cancel_and_rollback(&client).await)
             } else {
-                Some(query::cancel_and_rollback(&*transaction.lock().await).await)
+                Some(query::rollback(&client).await)
             };
             let _ = state
                 .transactions
@@ -2247,7 +2293,13 @@ async fn execute_mutation(
                 .map(|mut transactions| transactions.remove(&key));
             return match cleanup {
                 None => Err(error),
-                Some(Ok(())) => Err(format!("[TX_ROLLED_BACK] PostgreSQL 事务已回滚：{}", error.message()).into()),
+                Some(Ok(())) => {
+                    let message = format!("[TX_ROLLED_BACK] PostgreSQL 事务已回滚：{}", error.message());
+                    match error {
+                        MutationError::Postgres(failure) => Err(query::Failure { message, ..failure }.into()),
+                        _ => Err(message.into()),
+                    }
+                }
                 Some(Err(cleanup)) => Err(format!("[TX_MISSING] [TX_OUTCOME_UNKNOWN] {}；{cleanup}；事务结果未知，请核对数据库", error.message()).into()),
             };
         }
@@ -2277,6 +2329,7 @@ async fn execute_query(
     if request.sql.trim().is_empty() {
         return Err("SQL 不能为空".into());
     }
+    let _access = state.access_profile(&request.connection_id)?;
     let (profile, _) = find_profile(&app, &state, &request.connection_id)?;
     if profile.driver == "sqlite" {
         return state.sqlite.execute(&profile, request, true).await;
@@ -2300,62 +2353,44 @@ async fn execute_query(
     )
     .await?;
     query_context::apply(&client, request.schema.as_deref()).await?;
-    let started = Instant::now();
-    let token = client.cancel_token();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let live = Arc::new(tokio::sync::Mutex::new(true));
-    {
-        let mut queries = state
-            .queries
-            .lock()
-            .map_err(|error| state_error("注册查询失败", error))?;
-        if queries.contains_key(&query_id) {
-            return Err("相同 queryId 的查询仍在执行".into());
-        }
-        queries.insert(
-            query_id.clone(),
-            ActiveQuery {
-                token,
-                cancelled: cancelled.clone(),
-                live: live.clone(),
-            },
-        );
-    }
+    execute_read_with_client(&state, &mut client, &request.sql, &query_id, request.query_edit_relation.as_deref()).await
+}
 
-    let result =
-        query::execute_read_only_with_source(&mut client, &request.sql, &cancelled, &query_id, started, request.query_edit_relation.as_deref()).await;
-    *live.lock().await = false;
-    if let Ok(mut queries) = state.queries.lock() {
-        queries.remove(&query_id);
-    }
+async fn execute_read_with_client(
+    state: &BackendState,
+    client: &mut Client,
+    sql: &str,
+    query_id: &str,
+    edit_relation: Option<&[String]>,
+) -> Result<QueryResponse, MutationError> {
+    let started = Instant::now();
+    let registration = state.register_postgres_query(client, query_id)?;
+    let result = query::execute_read_only_with_source(
+        client, sql, &registration.active.cancelled, query_id, started, edit_relation,
+    ).await;
+    registration.finish().await;
     result.map_err(Into::into)
 }
 
 #[command]
 async fn cancel_query(state: State<'_, BackendState>, query_id: String) -> Result<bool, String> {
+    if state.postgres_previews.cancel(&query_id)? { return Ok(true); }
     if state.mysql_previews.cancel(&query_id)? { return Ok(true); }
     if state.sqlite.cancel(&query_id)? { return Ok(true); }
     if let Some(cancelled) = mysql::cancel_query(&query_id).await? { return Ok(cancelled); }
-    let active = state
-        .queries
-        .lock()
-        .map_err(|error| state_error("读取查询状态失败", error))?
-        .get(&query_id)
-        .cloned();
-    let Some(active) = active else {
-        return Ok(false);
-    };
-    cancel_postgres_query(&active).await
+    state.cancel_postgres_query(&query_id).await
 }
 
 async fn cancel_postgres_query(active: &ActiveQuery) -> Result<bool, String> {
-    let live = active.live.lock().await;
+    let mut live = active.live.lock().await;
     if !*live { return Ok(false); }
     active.cancelled.store(true, Ordering::Release);
-    timeout(CONNECTION_CLEANUP_TIMEOUT, active.token.cancel_query(NoTls))
+    timeout(CONNECTION_CLEANUP_TIMEOUT, active.token.cancel_query())
         .await
         .map_err(|_| "发送查询取消请求超时（2 秒）".to_string())?
         .map_err(|error| postgres_error("发送查询取消请求失败", &error))?;
+    // Repeated Stop requests must not reach a later operation on this session.
+    *live = false;
     Ok(true)
 }
 
@@ -2368,7 +2403,7 @@ pub fn run() {
             write_clipboard_text,
             save_binary_file,
             save_text_file,
-            choose_redis_ca_file,
+            choose_connection_ca_file,
             choose_sqlite_file,
             list_connections,
             save_connection,
@@ -2403,6 +2438,12 @@ pub fn run() {
             begin_transaction,
             commit_transaction,
             rollback_transaction,
+            postgres_repair_context,
+            postgres_preview_plan,
+            preview_postgres,
+            postgres_preview_progress,
+            discard_postgres_preview,
+            apply_postgres_import,
             mysql_repair_context,
             mysql_preview_plan,
             preview_mysql,

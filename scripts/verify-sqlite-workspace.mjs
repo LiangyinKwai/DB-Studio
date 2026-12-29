@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { chromium, revealObject, setTabReadOnly } from './playwright-import.mjs';
+import { launchDatabaseBrowser, editorText, revealObject, setTabReadOnly } from './playwright-import.mjs';
 
 const dist = fileURLToPath(new URL('../dist', import.meta.url));
 const profile = { id: 'sqlite-test', name: 'SQLite test', driver: 'sqlite', sqlitePath: ':memory:', database: 'main', host: '', port: 0, user: '' };
@@ -92,7 +92,7 @@ function invoke(command, args) {
   }
 }
 
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(8000);
@@ -311,7 +311,7 @@ try {
     assert.equal(await page.locator('#tabReadOnly').getAttribute('aria-checked'), 'true');
     await page.keyboard.press('Escape');
   }
-  assert.equal(await page.locator('#sqlEditor .cm-content').innerText(), draft);
+  assert.equal(await editorText(page.locator('#sqlEditor .cm-content')), draft);
   await switchTo(grid);
   await page.locator('#refreshTableData').click();
   await status.filter({ hasText: 'other database' }).waitFor();

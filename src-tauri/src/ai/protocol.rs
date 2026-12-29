@@ -81,6 +81,7 @@ pub struct Spelling {
 pub enum Dialect {
     MySql,
     MariaDb,
+    Postgres,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -243,6 +244,22 @@ fn http_error(error: reqwest::Error) -> String {
     .into()
 }
 
+fn check_status(status: reqwest::StatusCode, listing: bool) -> Result<()> {
+    if !status.is_success() {
+        let detail = match status.as_u16() {
+            300..=399 => "服务要求重定向。为保护密钥，请填写最终地址",
+            401 | 403 => "请检查密钥或模型访问权限",
+            404 | 405 if listing => "该地址不提供模型列表，可手动填写模型名称",
+            404 => "请检查服务路径和模型名称",
+            429 => "请求过于频繁或额度不足，请稍后重试",
+            _ if listing => "读取模型列表失败，可稍后重试或手动填写",
+            _ => "请检查服务、模型名称或上下文长度",
+        };
+        return Err(format!("HTTP {} · {detail}", status.as_u16()));
+    }
+    Ok(())
+}
+
 const MAX_RESPONSE: usize = 512 * 1024;
 
 // Docker Desktop's socket is privileged. Neither the socket path nor
@@ -293,6 +310,49 @@ pub(super) async fn docker_models() -> Result<Value> {
     Ok(json!(names))
 }
 
+pub(super) async fn list_models(url: reqwest::Url, key: String, timeout: u64) -> Result<Value> {
+    let mut request = client(false, timeout)?
+        .get(url)
+        .header("Accept", "application/json");
+    if !key.is_empty() {
+        request = request.bearer_auth(&key);
+    }
+    let response = request.send().await.map_err(http_error)?;
+    check_status(response.status(), true)?;
+    let body = response_body(response).await?;
+    model_ids(&body, &key)
+}
+
+pub(super) fn model_ids(body: &Value, key: &str) -> Result<Value> {
+    let models = body["data"]
+        .as_array()
+        .ok_or("未收到兼容的模型列表，请手动输入模型名称")?;
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    let mut truncated = body["has_more"].as_bool().unwrap_or(false);
+    // Only model IDs cross IPC. Omit unusable names, bidi formatting
+    // controls and any accidental credential echo in an otherwise valid ID.
+    for name in models.iter().filter_map(|item| item["id"].as_str()) {
+        if name.is_empty()
+            || name.len() > 256
+            || name.trim() != name
+            || name.contains(char::is_control)
+            || name.contains(|ch| matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            || name == key
+            || (key.len() >= 8 && name.contains(key))
+            || !seen.insert(name)
+        {
+            continue;
+        }
+        if names.len() == 512 {
+            truncated = true;
+            break;
+        }
+        names.push(name);
+    }
+    Ok(json!({"names":names, "truncated":truncated}))
+}
+
 async fn response_body(mut response: reqwest::Response) -> Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(http_error)? {
@@ -310,9 +370,9 @@ pub(super) async fn chat(
     key: String,
     model: String,
     timeout: u64,
-    input: Option<Input>,
+    input: Option<&Input>,
 ) -> Result<Value> {
-    let (system, user) = match &input {
+    let (system, user) = match input {
         None => (
             "Reply only with the word OK.".to_owned(),
             "Keybay connection test".into(),
@@ -324,6 +384,7 @@ pub(super) async fn chat(
                     let engine = match dialect {
                         Some(Dialect::MySql) => "MySQL",
                         Some(Dialect::MariaDb) => "MariaDB",
+                        Some(Dialect::Postgres) => "PostgreSQL",
                         None => "SQLite",
                     };
                     format!("修复一条 {engine} 查询的错误。{REPAIR}")
@@ -346,7 +407,7 @@ pub(super) async fn chat(
         body["temperature"] = json!(0);
         body["max_tokens"] = json!(if input.is_some() { 2048 } else { 128 });
         body["chat_template_kwargs"] = json!({ "enable_thinking": false });
-        if let Some(data) = input.as_ref() {
+        if let Some(data) = input {
             body["response_format"] = data.response_format();
         }
     }
@@ -361,17 +422,7 @@ pub(super) async fn chat(
             http_error(error)
         }
     })?;
-    let status = response.status();
-    if !status.is_success() {
-        let detail = match status.as_u16() {
-            300..=399 => "服务要求重定向。为保护密钥，请填写最终地址",
-            401 | 403 => "请检查密钥或模型访问权限",
-            404 => "请检查服务路径和模型名称",
-            429 => "请求过于频繁或额度不足，请稍后重试",
-            _ => "请检查服务、模型名称或上下文长度",
-        };
-        return Err(format!("HTTP {} · {detail}", status.as_u16()));
-    }
+    check_status(response.status(), false)?;
     let body = response_body(response).await?;
     let text = body["choices"][0]["message"]["content"]
         .as_str()

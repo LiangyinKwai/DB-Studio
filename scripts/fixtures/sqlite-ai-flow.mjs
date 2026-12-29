@@ -3,18 +3,23 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { checkTableReview } from './repair-fields.mjs';
+import { modelListFixture } from './model-picker.mjs';
+import { checkDuplicateReview, checkKeyTypes, checkIssueReplay, checkRestoreBatch } from './import-corrections.mjs';
 import { chooseAppSelect } from '../app-select-driver.mjs';
-import { setTabReadOnly } from '../playwright-import.mjs';
+import { editorText, setTabReadOnly, undoRepair, waitForEditorDraft } from '../playwright-import.mjs';
 
 // A real loopback HTTP endpoint, with deterministic responses and only
 // synthetic inputs. Never contacts a configured service or reads a user key.
 export async function verifySqliteAi({ page, query, run, openTable, saved, calls }) {
   const received = [];
   const token = 'fixture-secret-only-in-header';
+  const directory = modelListFixture(token);
   let mode = 'normal';
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const part of req) raw += part;
+    if (req.method === 'GET') return directory.respond(req, res, raw);
     const body = JSON.parse(raw);
     const text = body.messages.at(-1).content;
     const input = text.startsWith('{') ? JSON.parse(text) : null;
@@ -110,6 +115,8 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     assert.equal(received.length, 0);
     await config.fill(endpoint + '/');
     await key.fill(token);
+    await directory.check({ page, settings, endpoint, inspectLayout });
+    assert.equal(received.length, 0);
     mode = 'auth';
     await tests.click();
     await settings.locator('[data-status]').filter({ hasText: '401' }).waitFor();
@@ -171,6 +178,8 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     await page.setViewportSize({ width: 1060, height: 680 });
     await page.locator('#themeButton').click();
     await page.locator('[data-theme-option="dark"]').click();
+    await checkKeyTypes(query, 'sqlite');
+    await checkDuplicateReview({ page, dialog, load:file, layout:(_, name) => inspectLayout('.kb-duplicates', name) });
     await file('csv', '编号,名称\n0009,new\n8,duplicate\n9,duplicate2');
     await dialog.locator('[data-local]').click();
     await dialog.locator('[data-bulk]').click();
@@ -186,7 +195,9 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     assert.deepEqual(JSON.parse(saved.at(-1).contents).records.map(i => i.row), [2, 3]);
     await dialog.locator('[data-ack]').check();
     assert.ok(await apply.isDisabled());
+    await checkRestoreBatch({ page, dialog, saved, layout:(panel, name) => inspectLayout(panel === dialog ? '.data-import-dialog' : '.kb-split-import', name) });
     await dialog.locator('[data-close]').last().click();
+    await checkIssueReplay({ page, dialog, saved, load:file, layout:(_, name) => inspectLayout('.data-import-dialog', name) });
     assert.deepEqual(await contents(), written);
 
     await page.locator('#aiSettings').click();
@@ -200,6 +211,10 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     assert.equal(received.length, authorized);
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'detached' });
+    for (let batch = 0; batch < 3; batch++) {
+      await run(Array.from({length:40}, (_, i) =>
+        `CREATE TABLE review_table_${String(batch * 40 + i).padStart(3,'0')}(private_field text);`).join('\n'));
+    }
     const sql = "INSERT INTO orders(name) VALUES ('prefix😀');\n-- comment-secret\nUPDATE orders SET naem = 'changed-secret' WHERE id = 7;\nSELECT name FROM orders;";
     await file('sql', sql);
     const editor = page.locator('#sqlEditor .cm-content');
@@ -210,15 +225,28 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     const prior = runCount();
     await repair.locator('[data-suggest]').click();
     await consent.locator('[data-send]:enabled').waitFor();
+    const requests = received.length;
+    const choose = consent.getByRole('button', { name:'选择 orders 附带的列' });
+    await choose.press('Enter');
+    const fields = page.locator('.kb-schema-columns[open]');
+    await fields.locator('[data-related]').click();
+    await inspectLayout('.kb-schema-columns', 'repair-columns');
+    await fields.locator('[data-use]').click();
+    await fields.waitFor({ state:'detached' });
+    await checkTableReview({ consent, inspectLayout });
+    const preview = JSON.parse(await consent.locator('.kb-payload pre').textContent());
+    assert.deepEqual(preview.tables[0].columns.map(field => field.name), ['id','name']);
+    assert.equal(received.length, requests);
     await inspectLayout('.ai-consent', 'scope');
     mode = 'missing';
     await send.click();
     await repair.locator('[data-status]').filter({ hasText: '占位符' }).waitFor();
     const sent = received.at(-1);
-    assert.doesNotMatch(sent.raw, /prefix😀|changed-secret|comment-secret|private-row|sensitive-file|SELECT name/);
+    assert.doesNotMatch(sent.raw, /prefix😀|changed-secret|comment-secret|private-row|sensitive-file|SELECT name|review_table_|private_field/);
     assert.doesNotMatch(JSON.stringify(sent.input), /original/);
     assert.equal(sent.input.sql, 'UPDATE orders SET naem = :kb_1 WHERE id = :kb_2;');
     assert.deepEqual(sent.input.tables.map(t => t.name), ['orders']);
+    assert.deepEqual(sent.input, preview);
     assert.ok(await accept.isDisabled());
     mode = 'extra';
     await repair.locator('[data-suggest]').click();
@@ -235,6 +263,12 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     assert.ok(await accept.isEnabled());
     assert.deepEqual(await contents(), written);
     await inspectLayout('.ai-repair', 'repair');
+    const stats = repair.locator('.kb-sqlite-stats');
+    await stats.locator('summary').click();
+    assert.equal(await stats.locator('.kb-metrics b').count(), 4);
+    assert.match(await stats.innerText(), /虚拟机步数/);
+    assert.ok(Number(await stats.locator('.kb-metrics b').last().innerText()) > 0);
+    await inspectLayout('.ai-repair', 'statement-stats');
     await repair.locator('[data-edit]').click();
     const draft = repair.locator('[data-sql]');
     const correct = await draft.inputValue();
@@ -249,12 +283,13 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     await repair.locator('[data-preview]').click();
     await repair.locator('[data-accept]:enabled').click();
     await repair.waitFor({ state: 'detached' });
-    assert.equal(await editor.innerText(), sql.replace('naem', 'name'));
+    const repaired = sql.replace('naem', 'name');
+    assert.equal(await editorText(editor), repaired);
+    await waitForEditorDraft(page, repaired);
     assert.equal(runCount(), prior);
     assert.deepEqual(await contents(), written);
-    await page.keyboard.press('ControlOrMeta+z');
-    await page.waitForFunction(() => document.querySelector('#sqlEditor .cm-content').innerText.includes('naem'));
-    assert.equal(await editor.innerText(), sql);
+    await undoRepair(page, sql);
+    assert.equal(await editorText(editor), sql);
     assert.ok(received.every(({ path, method, body, raw, auth }) => path === '/v1/chat/completions' && method === 'POST'
       && body.model === 'keybay-test' && body.stream === false && auth === 'Bearer ' + token && !raw.includes(token)));
     assert.ok(!JSON.stringify(await page.evaluate(() => ({ ...localStorage }))).includes(token));
