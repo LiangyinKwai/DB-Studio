@@ -72,6 +72,14 @@ export function modelListFixture(token) {
     await inspectLayout('.kb-model-picker', 'model-picker');
     await search.fill('no-match-at-all');
     assert.ok(await use.isDisabled());
+    await search.press('Escape');
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await options.count(), 512);
+    const first = await options.first().getAttribute('id');
+    await search.press('PageDown');
+    assert.notEqual(await search.getAttribute('aria-activedescendant'), first);
+    await search.press('PageUp');
+    assert.equal(await search.getAttribute('aria-activedescendant'), first);
     await search.fill('KEYBAY-TEST');
     assert.equal(await options.count(), 2);
     await search.press('ArrowDown');

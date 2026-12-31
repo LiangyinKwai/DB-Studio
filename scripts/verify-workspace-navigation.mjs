@@ -116,6 +116,16 @@ try {
     await page.evaluate(() => Promise.all([...document.querySelectorAll('#objectTree .selected')].flatMap(node => node.getAnimations().map(animation => animation.finished.catch(() => {})))));
     for (const width of [1440, 1060]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 680 }); await fit();
+      // The selected tab and the column reached by search should survive a resize.
+      await page.waitForFunction(() => [
+        ['#queryTabs', '.query-tab.active'],
+        ['.db-grid-viewport', '[data-grid-cell][data-column-index="70"]'],
+      ].every(([container, item]) => {
+        const parent = document.querySelector(container);
+        const limits = parent?.getBoundingClientRect();
+        const box = parent?.querySelector(item)?.getBoundingClientRect();
+        return box && box.width > 0 && box.left >= limits.left - 1 && box.right <= limits.right + 1;
+      }), null, { timeout: 3000 });
       await page.screenshot({ path: resolve(evidence, `${theme}-${width}.png`) });
     }
   }

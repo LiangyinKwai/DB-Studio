@@ -10,7 +10,7 @@ import {
   indentWithTab,
 } from "@codemirror/commands";
 import { keywordCompletionSource } from "@codemirror/lang-sql";
-import { connectionEndpoint, driverName, flatCatalog, isMysqlProtocol, sqlDialect, sqliteProfile, workspaceProfile } from "./database-drivers.js";
+import { connectionEndpoint, defaultPort, portOnDriverChange, driverName, flatCatalog, isMysqlProtocol, sqlDialect, sqliteProfile, workspaceProfile } from "./database-drivers.js";
 import {
   bracketMatching,
   foldGutter,
@@ -81,7 +81,8 @@ import { mountRowInputShortcuts, readRowInput } from "./row-input.js";
 import { icon as aiIcon } from "./ai/dialog.js";
 import { characterCount, postgresErrorRange } from "./sql-position.js";
 import { canRepair, mysqlRepairableFailure, postgresFailureHint, postgresRepairableFailure } from "./ai/repair.js";
-import { postgresIcon, redisIcon } from "./driver-icons.js";
+import { createWorkspaceStart } from "./workspace-start.js";
+import { postgresIcon, redisIcon, mariadbIcon, sqliteIcon } from "./driver-icons.js";
 import { mysqlIcon } from "./mysql-icon.js";
 import { mysqlColumns, mysqlDdlTargets, mysqlSqlModeExpectation } from "./mysql-ddl.js";
 import { openViewEditor } from "./view-editor.js";
@@ -93,7 +94,7 @@ import { createColumnNavigator } from './column-navigator.js';
 import { summarizeWorkspaceAttention } from './workspace-attention.js';
 import { formatShortcut } from './shortcut-labels.js';
 import { redisKeyTypePresentation, redisKeyIcon } from './redis-key-icons.js';
-import { mergeRedisKeyPage, redisPageKeyType } from './redis-key-metadata.js';
+import { mergeRedisKeyPage, redisPageKeyType, redisKeyLabel } from './redis-key-metadata.js';
 import { createValueReader, valueMetricsLabel, valueReaderSource, inspectorSourceValue } from './value-reader.js';
 import { createRedisKeyDetails } from './redis-key-details.js';
 import { createRedisKeyOperations, redisTypeActions } from './redis-key-operations.js';
@@ -229,10 +230,7 @@ const databaseIcon = svgIcon(
 const schemaIcon = svgIcon(
   '<path d="M12 3 19 7v10l-7 4-7-4V7l7-4Z"/><path d="m5 7 7 4 7-4M12 11v10"/>',
 );
-const instanceIcon = svgIcon(
-  '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 8h8M8 12h5M8 16h8"/><circle cx="16" cy="12" r="1" fill="currentColor" stroke="none"/>',
-);
-const driverIcons = { sqlite: databaseIcon, mariadb: instanceIcon, redis: redisIcon, mysql: mysqlIcon, postgres: postgresIcon };
+const driverIcons = { sqlite: sqliteIcon, mariadb: mariadbIcon, redis: redisIcon, mysql: mysqlIcon, postgres: postgresIcon };
 const driverIcon = driver => driverIcons[driver] || postgresIcon;
 // Chamfered connector housings stay legible at sidebar size; only the socket moves.
 const connectionStateIcon = '<svg class="ui-icon connection-state-icon" viewBox="0 0 28 28" aria-hidden="true"><g transform="rotate(-45 14 14)"><path class="connection-cable" d="M2 14h3"/><path class="connection-housing" d="M5 11l2-2h4v10H7l-2-2v-6Z"/><path d="M11 12h3m-3 4h3"/><g class="connection-socket"><path class="connection-housing" d="M17 9h4l2 2v6l-2 2h-4V9Z"/><path class="connection-cable" d="M23 14h3"/><path class="connection-signal" d="M20 12.5v3"/></g></g></svg>';
@@ -311,7 +309,7 @@ function readTabs() {
           ? { ...browse, connectionId: browse.connectionId || tab.connectionId || null }
           : null;
         const savedObject = normalizedBrowse || (tab.openedObjectView === "structure" ? tab.openedObject : null);
-        const detachedQuery = !savedObject && !tab.redisKey && (tab.browse || tab.openedObject);
+        const detachedQuery = !savedObject && tab.redisKey == null && (tab.browse || tab.openedObject);
         return {
         id: tab.id || `query-${index + 1}`,
         title: detachedQuery ? `查询 ${index + 1}` : tab.title || `查询 ${index + 1}`,
@@ -333,7 +331,7 @@ function readTabs() {
         redisDb: Number.isInteger(tab.redisDb) && tab.redisDb >= 0 ? tab.redisDb : null,
         console: tab.console === true,
         consoleHistory: Array.isArray(tab.consoleHistory) ? tab.consoleHistory.slice(-100) : [],
-        tableView: Boolean(normalizedBrowse || (tab.redisKey && tab.tableView !== false)),
+        tableView: Boolean(normalizedBrowse || (tab.redisKey != null && tab.tableView !== false)),
         };
       });
   } catch {
@@ -362,7 +360,7 @@ function persistTabs() {
           ...(awaitingDatabase ? { awaitingDatabase: true } : {}),
           ...(awaitingSchema ? { awaitingSchema: true } : {}),
           readOnly: mode === "read",
-          redisKey: redisKey || null,
+          redisKey: redisKey ?? null,
           redisDb: Number.isInteger(redisDb) ? redisDb : null,
           console: console === true,
           consoleHistory: console === true ? (consoleHistory || []).slice(-100) : [],
@@ -511,7 +509,7 @@ function queryNamespaceVisibility(tab, database) {
   return queryTreeSession(connectionId)?.visibleSchemasByDatabase.get(database) || readVisibleSchemas(connectionId, database);
 }
 function queryTargetLocked(tab = activeTab()) {
-  return !tab || Boolean(tab.structureOnly || (tab.browse && tab.tableView !== false) || tab.redisKey || tab.console || tab.running || tab.confirming || tab.resolvingTarget || tab.changingTransaction ||
+  return !tab || Boolean(tab.structureOnly || (tab.browse && tab.tableView !== false) || tab.redisKey != null || tab.console || tab.running || tab.confirming || tab.resolvingTarget || tab.changingTransaction ||
     tab.refreshing || cellWritePending(tab) || (!tab.awaitingSchema && state.transactionKeys.has(queryTargetKey(tab))));
 }
 function queryTargetDescription(tab = activeTab(), { showVisibility = false } = {}) {
@@ -1136,15 +1134,15 @@ function makeEditorState(tab) {
         ".cm-scroller": {
           overflow: "auto",
           fontFamily: "ui-monospace,SFMono-Regular,Menlo,monospace",
-          fontSize: "12px",
-          lineHeight: "1.75",
+          fontSize: "13px",
+          lineHeight: "1.65",
         },
         ".cm-content": {
-          padding: "18px 18px 26px 12px",
+          padding: "12px 16px 24px 8px",
           caretColor: "var(--accent-focus)",
         },
         ".cm-gutters": {
-          backgroundColor: "var(--app-panel)",
+          backgroundColor: "var(--input-bg)",
           color: "var(--app-muted)",
           border: "0",
           paddingRight: "8px",
@@ -1166,7 +1164,6 @@ function makeEditorState(tab) {
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          sqlFormatter.documentChanged();
           const currentTab = activeTab();
           if (!currentTab) return;
           currentTab.sql = update.state.doc.toString();
@@ -1188,8 +1185,10 @@ function makeEditorState(tab) {
           }
           schedulePersistTabs();
         }
-        if (update.selectionSet || update.docChanged)
+        if (update.selectionSet || update.docChanged) {
+          sqlFormatter.sync();
           updateCursor(update.state);
+        }
       }),
     ],
   });
@@ -1234,10 +1233,10 @@ function updateCursor(editorState = state.editor?.state) {
   const lineCount = editorState.doc.lineAt(Math.max(from, to - 1)).number - editorState.doc.lineAt(from).number + 1;
   refs.cursorPosition.textContent = `Ln ${line.number}, Col ${characterCount(editorState.sliceDoc(line.from, head)) + 1}` +
     (selection ? ` · 已选 ${characterCount(selection)} 字符${lineCount > 1 ? ` / ${lineCount} 行` : ""}` : "");
-  updateRunButton(activeExecutionTab(), Boolean(selection.trim()));
-  refs.runQuery.title = selection.trim() ? "仅执行选中的 SQL（⌘ Enter）" : "执行编辑器中的全部 SQL（⌘ Enter）";
+  updateRunButton(activeExecutionTab(), Boolean(selection));
 }
-function updateRunButton(tab, selected = Boolean(state.editor?.state.sliceDoc(state.editor.state.selection.main.from, state.editor.state.selection.main.to).trim())) {
+function updateRunButton(tab, selected = Boolean(state.editor && !state.editor.state.selection.main.empty)) {
+  refs.runQuery.title = shortcut(selected ? "仅执行选中的 SQL（⌘ Enter）" : "执行编辑器中的全部 SQL（⌘ Enter）");
   refs.runQuery.setAttribute("aria-busy", String(Boolean(tab?.running)));
   refs.runLabel.textContent = tab?.running ? "执行中…" : selected ? "执行选中" : "执行";
 }
@@ -1261,13 +1260,29 @@ const connectionGroups = createConnectionGroups({
   getProfiles: () => state.profiles, onChange: () => renderConnections(),
   onError: error => showToast(`分组保存失败：${errorText(error)}`, 'error'),
 });
+function openNewConnection(driver) {
+  fillConnection();
+  if (driver) setConnectionDriver(driver);
+  refs.connectionModal.showModal();
+  refs.connectionName.focus();
+}
+function focusConnections() {
+  if (!state.profiles.length) return openNewConnection();
+  workspaceLayout.showPane("connections");
+  refs.connectionSearch.focus();
+  refs.connectionSearch.select();
+}
+const workspaceStart = createWorkspaceStart({ refs, driverIcon, openNewConnection, selectConnection: focusConnections });
+
 function renderConnections() {
   const query = refs.connectionSearch.value;
   const profiles = state.profiles.filter(profile => matchesWorkspaceSearch(query, profile.name, profile.driver, driverName(profile), profile.sqlitePath, profile.host, profile.database, profile.port, connectionGroups.nameFor(profile.id)));
   refs.connectionCount.textContent = query.trim() ? `${profiles.length}/${state.profiles.length}` : String(state.profiles.length);
   refs.connectionSearch.disabled = !state.profiles.length;
+  refs.startSelectConnection.hidden = !state.profiles.length || Boolean(state.activeConnectionId);
+  document.body.classList.toggle("no-profiles", !state.profiles.length);
   refs.connectionList.innerHTML = !state.profiles.length
-    ? '<div class="small-empty">将数据库连接到你的工作区<br/><button class="secondary-btn" id="emptyNewConnection">＋ 新建连接</button></div>'
+    ? '<div class="small-empty">尚未保存连接</div>'
     : !profiles.length
       ? '<div class="small-empty">没有找到匹配的连接<br/><button data-clear-connection-search>清除搜索</button></div>'
       : connectionGroups.render(profiles, (profile) => {
@@ -1277,7 +1292,7 @@ function renderConnections() {
         const toggleLabel = status === "connected" ? "断开连接" : status === "connecting" ? "连接中" : "连接";
         const toggleIcon = connectionStateIcon;
         const description = `${driver} · ${connectionEndpoint(profile)}${profile.database && profile.driver !== "sqlite" ? ` / ${profile.database}` : ""}`;
-        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.provider || profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.provider || profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}</span> · ${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">•••</button></div>`;
+        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.provider || profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.provider || profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}</span> · ${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">${moreDotsIcon}</button></div>`;
       }, query);
   refs.connectionMode.textContent = state.activeConnectionId
     ? {
@@ -1289,6 +1304,7 @@ function renderConnections() {
     : "未连接";
   refs.statusDot.className = `status-dot ${state.connectionStatuses[state.activeConnectionId] || ""}`;
   const active = state.profiles.find((p) => p.id === state.activeConnectionId);
+  document.body.classList.toggle("no-instance", !active);
   const isRedis = active?.driver === "redis";
   refs.newRedisKey.hidden = !isRedis;
   refs.newRedisKey.disabled = state.connectionStatuses[state.activeConnectionId] !== "connected";
@@ -1297,18 +1313,18 @@ function renderConnections() {
   const actionLabel = newWorkspaceLabel();
   refs.addQueryTab.title = shortcut(`${actionLabel} (⌘ T)`);
   refs.addQueryTab.setAttribute("aria-label", actionLabel);
-  refs.welcomeQueryLabel.textContent = refs.welcomeShortcutLabel.textContent = actionLabel;
+  refs.welcomeQueryLabel.textContent = actionLabel;
   const activeDriverLabel = driverName(active);
   refs.headerContext.textContent = active
-    ? `浏览实例：${active.name} · ${activeDriverLabel}`
-    : "数据库工作区";
+    ? `${active.name} · ${activeDriverLabel}`
+    : "";
   refs.headerContext.title = refs.headerContext.textContent;
   const host = active?.sqlitePath || active?.host || "";
   refs.serverInfo.textContent = host;
   refs.serverInfo.title = host;
   refs.disconnectConnection.disabled =
     state.connectionStatuses[state.activeConnectionId] !== "connected";
-  if (refs.workspaceStats) refs.workspaceStats.textContent = active ? activeDriverLabel : "本地工作区";
+  if (refs.workspaceStats) refs.workspaceStats.textContent = active ? activeDriverLabel : "";
   if (refs.editorHint && !activeTab()) refs.editorHint.textContent = active?.driver === "redis"
     ? "Redis 命令 · 只读锁定后仅允许安全读取命令"
     : `${activeDriverLabel} · 选中 SQL 可单独执行`;
@@ -1325,7 +1341,7 @@ function renderConnections() {
   }
   if (refs.objectSearch) {
     const label = active?.driver === "redis" ? "搜索 Redis key" : flatCatalog(active?.driver) ? "搜索数据库或对象" : "搜索数据库、Schema 或对象";
-    refs.objectSearch.placeholder = `${label}…`;
+    refs.objectSearch.placeholder = isRedis ? "搜索 Key" : "筛选对象";
     refs.objectSearch.setAttribute("aria-label", label);
     refs.objectSearch.title = active?.driver === "redis" ? "" : "展开数据库后可搜索库内对象";
     refs.redisSearchDatabase.hidden = active?.driver !== 'redis';
@@ -1357,7 +1373,7 @@ async function loadConnections({ restore = true } = {}) {
       const tab = activeTab();
       tab.connectionId = restoredConnection;
       const connected = await selectConnection(restoredConnection);
-      if (connected && tab.redisKey && !tab.result?.executed) {
+      if (connected && tab.redisKey != null && !tab.result?.executed) {
         const value = await call("get_redis_value", { connectionId: restoredConnection, key: tab.redisKey, database: redisTabDatabase(tab) });
         applyRedisValueResult(tab, value, restoredConnection, redisTabDatabase(tab));
         renderTabs();
@@ -1890,13 +1906,18 @@ function treeBrowsingHint() {
   if (driver === "redis") return "展开逻辑库，浏览 Redis 键";
   return flatCatalog(driver) ? "展开数据库，浏览表和视图" : "展开数据库和 schema，浏览对象";
 }
-function replaceObjectTreeRows(html) {
+function replaceObjectTreeRows(html, redisKeys) {
   const tree = refs.objectTree;
   const focus = document.activeElement;
   const selector = '.tree-root, summary, .category-summary, .object-main, [data-tree-toggle]';
   const restore = tree.contains(focus) && focus.matches(selector);
   const key = restore ? treeTargetKey(treeTargetFromNode(focus)) : null;
   tree.innerHTML = html;
+  // Parsing an HTML attribute normalizes CR and NUL. Keep the actual key
+  // outside the markup so a click can never address a different value.
+  if (redisKeys) tree.querySelectorAll("[data-redis-key]").forEach((row, index) => {
+    row.dataset.redisKey = redisKeys[index];
+  });
   if (!key) return;
   const control = focus.matches('[data-tree-toggle]') ? '[data-tree-toggle]'
     : focus.matches('.object-main') ? '.object-main' : '.tree-root, summary, .category-summary';
@@ -1916,8 +1937,7 @@ function renderTree() {
   refs.objectTree.dataset.driver = activeProfile?.provider || activeProfile?.driver || "";
   const query = refs.objectSearch.value.trim().toLowerCase();
   if (!activeProfile) {
-    const hasProfiles = state.profiles.length > 0;
-    refs.objectTree.innerHTML = `<div class="tree-welcome"><span class="database-icon">${databaseIcon}</span><strong>数据库对象</strong><p>${hasProfiles ? "选择连接后，可浏览表、视图或 Redis 键。" : "添加连接后，可在这里浏览数据库对象。"}</p><button class="quiet-btn" data-tree-connect>${hasProfiles ? "选择连接" : "新建连接"}</button></div>`;
+    refs.objectTree.replaceChildren();
     return;
   }
   const driverLabel = driverName(activeProfile);
@@ -2274,8 +2294,10 @@ function prepareRedisContextMenu(target, returnFocus) {
 function syncRedisCreateType() {
   const type = refs.redisCreateType.value;
   refs.redisCreateFieldRow.hidden = !['hash', 'stream'].includes(type);
-  refs.redisCreateField.required = ['hash', 'stream'].includes(type);
+  refs.redisCreateField.disabled = refs.redisCreateFieldRow.hidden;
+  refs.redisCreateField.required = !refs.redisCreateFieldRow.hidden;
   refs.redisCreateScoreRow.hidden = type !== 'zset';
+  refs.redisCreateScore.disabled = refs.redisCreateScoreRow.hidden;
   refs.redisCreateValueLabel.textContent = ({ string: '值', hash: '字段值', list: '第一个元素', set: '第一个成员', zset: '第一个成员', stream: '消息字段值' })[type];
   refs.redisCreateValueHint.textContent = ({ string: '文本、数字或 JSON，按原文保存。', hash: '创建第一个字段，后续可继续添加字段。', list: '元素有序且允许重复，后续可从头部或尾部添加。', set: '成员唯一，不保证顺序。', zset: '成员按分数排序，分数支持小数和负数。', stream: '自动生成消息 ID，创建第一条消息。' })[type];
 }
@@ -2292,7 +2314,7 @@ function openRedisNameDialog(key, database, connectionId, duplicate = false) {
   state.pendingRedisRename = { key, connectionId, database, duplicate };
   refs.redisRenameInput.value = duplicate ? `${key}:copy` : key;
   refs.redisRenameTitle.textContent = duplicate ? '复制为新 Key' : '重命名 Key';
-  refs.redisRenameSource.textContent = key;
+  refs.redisRenameSource.textContent = redisKeyLabel(key);
   refs.redisRenameLocation.textContent = redisLocation({ database, connectionName: state.profiles.find(profile => profile.id === connectionId)?.name });
   refs.redisCopyTtlRow.hidden = !duplicate; refs.redisCopyTtl.checked = true;
   refs.redisRenameHint.textContent = duplicate ? '复制完整内容，原 Key 保留；目标已存在时不会覆盖。' : '内容和有效期保留；目标已存在时不会覆盖。';
@@ -2315,6 +2337,7 @@ function renderRedisTree() {
   const expanded = state.redisExpanded;
   const total = state.redisDatabases.length;
   const loadedCount = [...expanded].reduce((sum, database) => sum + (redisPage(database).keys.length || 0), 0);
+  const redisKeys = [];
   const chunks = [`<div class="tree-root redis-tree-root" tabindex="0" aria-label="Redis 实例"><span class="database-icon driver-tree-icon">${redisIcon}</span><span class="tree-label">Redis 数据库</span><small>${expanded.size}/${total || "—"}</small></div>`];
   if (state.redisSearchScope === 'all') chunks.push('<div class="tree-status redis-global-search-hint">搜索当前实例全部 DB · 结果按 DB 展示<br>扫描未结束时可继续搜索</div>');
   if (!state.activeConnectionId || state.connectionStatuses[state.activeConnectionId] !== "connected") {
@@ -2338,7 +2361,9 @@ function renderRedisTree() {
         chunks.push('<div class="redis-key-list">');
         for (const key of keys) {
           const type = redisKeyTypePresentation(redisPageKeyType(page, key));
-          chunks.push(`<div class="tree-object redis-key-object" data-redis-key="${escapeHtml(key)}" data-redis-db="${index}" data-redis-type="${type.type}"><span class="object-kind-icon redis-key-kind" title="${type.label}">${type.icon}</span><button class="object-main" title="${escapeHtml(`${key} · ${type.label}`)}">${escapeHtml(key)}</button><button class="icon-btn redis-key-info" data-redis-key-info type="button" title="查看完整 Key" aria-label="查看完整 Key">${infoCircleIcon}</button></div>`);
+          const label = redisKeyLabel(key);
+          redisKeys.push(key);
+          chunks.push(`<div class="tree-object redis-key-object" data-redis-key="" data-redis-db="${index}" data-redis-type="${type.type}"><span class="object-kind-icon redis-key-kind" title="${type.label}">${type.icon}</span><button class="object-main" title="${escapeHtml(`${label} · ${type.label}`)}">${escapeHtml(label)}</button><button class="icon-btn redis-key-info" data-redis-key-info type="button" title="查看完整 Key" aria-label="查看完整 Key">${infoCircleIcon}</button></div>`);
         }
         chunks.push('</div>');
         }
@@ -2348,7 +2373,7 @@ function renderRedisTree() {
     }
     if (!loadedCount && !expanded.size) chunks.push('<div class="tree-status">选择要展开的 Redis DB</div>');
   }
-  replaceObjectTreeRows(chunks.join(""));
+  replaceObjectTreeRows(chunks.join(""), redisKeys);
   applyTreeSelection();
   const connectionId = state.activeConnectionId;
   const requestId = state.redisRequest;
@@ -2448,7 +2473,7 @@ async function openRedisValueTab(key, database = state.redisActiveDatabase) {
   }
   const tab = addTab("", connectionId);
   if (!tab) return;
-  tab.title = key;
+  tab.title = redisKeyLabel(key);
   tab.redisKey = key;
   tab.redisDb = Number.isInteger(redisDb) && redisDb >= 0 ? redisDb : redisProfileDatabase(state.profiles.find((profile) => profile.id === connectionId));
   tab.redisType = redisPageKeyType(state.redisPages.get(tab.redisDb), key);
@@ -2527,7 +2552,7 @@ function applyRedisValueResult(tab, value, connectionId, database = redisTabData
         node.dataset.redisType = type.type;
         const icon = node.querySelector('.redis-key-kind');
         if (icon) { icon.innerHTML = type.icon; icon.title = type.label; }
-        node.querySelector('.object-main').title = `${tab.redisKey} · ${type.label}`;
+        node.querySelector('.object-main').title = `${redisKeyLabel(tab.redisKey)} · ${type.label}`;
       }
     }
   }
@@ -2645,6 +2670,7 @@ function renderHistory() {
   const query = refs.historySearch.value;
   const entries = state.history.map((entry, index) => ({ entry, index })).filter(({ entry }) =>
     matchesWorkspaceSearch(query, entry.sql, historyContext(entry, state.profiles)));
+  document.body.classList.toggle("no-history", !state.history.length);
   refs.clearHistory.disabled = !state.history.length;
   refs.historySearch.disabled = !state.history.length;
   refs.historyCount.textContent = query.trim() ? `${entries.length}/${state.history.length}` : String(state.history.length);
@@ -2692,7 +2718,11 @@ function tabGlyph(tab) {
   if (tab.structureOnly && isRoutine(kind)) {
     return `<span class="tab-glyph" data-catalog-icon="${kind}" title="${kindLabels[kind]}">${kindIcons[kind]}</span>`;
   }
-  return `<span class="tab-glyph">${tab.console ? "CLI" : tab.structureOnly ? "DDL" : tab.browse ? "表" : "SQL"}</span>`;
+  if (tab.browse && !tab.structureOnly) {
+    const icon = Object.hasOwn(kindIcons, kind) ? kindIcons[kind] : kindIcons.table;
+    return `<span class="tab-glyph tab-table-icon" aria-hidden="true">${icon}</span>`;
+  }
+  return `<span class="tab-glyph">${tab.console ? "CLI" : tab.structureOnly ? "DDL" : "SQL"}</span>`;
 }
 function updateTabOverflow() {
   const list = refs.queryTabs;
@@ -2715,7 +2745,7 @@ function renderTabs() {
     .join("");
   updateTabOverflow();
   if (focusedTabId) refs.queryTabs.querySelector(`.tab-select[data-tab-id="${CSS.escape(focusedTabId)}"]`)?.focus({ preventScroll: true });
-  if (focusedCloseId) {
+  if (focusedCloseId && state.tabs.length) {
     const target = refs.queryTabs.querySelector(`[data-close-tab="${CSS.escape(focusedCloseId)}"]`) || refs.queryTabs.querySelector('[aria-selected="true"]') || refs.addQueryTab;
     target.focus({ preventScroll: true });
   }
@@ -2790,10 +2820,12 @@ function renderWorkspaceMode(tab = activeExecutionTab()) {
   refs.editorResult.classList.toggle("sql-editor-only", editorOnly);
   refs.editorResult.classList.toggle("sql-query-workspace", sqlQuery);
   refs.editorResult.classList.toggle("sql-summary-only", summaryOnly);
-  refs.editorResult.classList.toggle("has-editor-footer", Boolean(tab && !tab.structureOnly && !tab.browse && !tab.console && !tab.redisKey));
+  refs.editorResult.classList.toggle("has-editor-footer", Boolean(tab && !tab.structureOnly && !tab.browse && !tab.console && tab.redisKey == null));
   refs.editorSplitter.hidden = editorOnly;
   refs.resultsPane.hidden = editorOnly;
   document.body.classList.toggle("empty-workspace-mode", !tab);
+  workspaceStart.render(!tab, state.profiles.find(profile => profile.id === state.activeConnectionId),
+    state.connectionStatuses[state.activeConnectionId] === "connected");
   document.body.classList.toggle("structure-only-mode", structureView);
   refs.resultsPane.setAttribute("aria-label", structureView ? "对象结构" : "查询结果区");
   refs.resultTab.hidden = structureView || (sqlQuery && !tab.result.columns.length);
@@ -2810,7 +2842,7 @@ function renderWorkspaceMode(tab = activeExecutionTab()) {
   refs.objectDetailTab.hidden = !detailLabel;
   document.body.classList.toggle("object-detail-mode", Boolean(detailLabel));
   if (detailLabel) refs.objectDetailTab.textContent = detailLabel;
-  const tableView = Boolean((tab?.browse || tab?.redisKey) && tab.tableView !== false);
+  const tableView = Boolean((tab?.browse || tab?.redisKey != null) && tab.tableView !== false);
   refs.structureTab.hidden = !tableView || !tab.browse || structureView;
   refs.structureTab.title = ["table", "partitioned_table", "foreign_table"].includes(tab?.browse?.kind) ? "查看表结构" : "查看结构";
   const objectView = tableView || structureView;
@@ -2830,12 +2862,12 @@ function renderWorkspaceMode(tab = activeExecutionTab()) {
   refs.redisMemberAction.disabled = refs.redisTtlAction.disabled = !tab || tab.mode !== 'write' || Boolean(tab.refreshing || tab.running || cellWritePending(tab));
   if (objectView) {
     const browse = tab.browse || tab.inspectedObject || tab.openedObject;
-    refs.tableToolbarTitle.textContent = tab.redisKey || `${browse.schema}.${browse.name}`;
+    refs.tableToolbarTitle.textContent = tab.redisKey != null ? redisKeyLabel(tab.redisKey) : `${browse.schema}.${browse.name}`;
     if (tab.redisKey != null) {
       refs.tableToolbarTitle.setAttribute('role', 'button'); refs.tableToolbarTitle.tabIndex = 0; refs.tableToolbarTitle.title = '查看完整 Key、类型和过期时间';
     } else { refs.tableToolbarTitle.removeAttribute('role'); refs.tableToolbarTitle.removeAttribute('tabindex'); refs.tableToolbarTitle.title = refs.tableToolbarTitle.textContent; }
-    refs.tableToolbarMeta.textContent = tab.redisKey ? `DB ${redisTabDatabase(tab)} · ${redisKeyTypePresentation(tab.redisType).label}` : browse.pageSize ? `${browse.pageSize} 行/页` : '';
-    if (refs.openTableSql) refs.openTableSql.hidden = Boolean(tab.redisKey);
+    refs.tableToolbarMeta.textContent = tab.redisKey != null ? `DB ${redisTabDatabase(tab)} · ${redisKeyTypePresentation(tab.redisType).label}` : browse.pageSize ? `${browse.pageSize} 行/页` : '';
+    if (refs.openTableSql) refs.openTableSql.hidden = tab.redisKey != null;
     refs.viewTableDdl.hidden = !canViewObjectDdl(browse);
     if (refs.refreshTableData) {
       refs.refreshTableData.disabled = Boolean(tab.running || tab.refreshing || tab.structurePending || tab.resolvingTarget || tab.confirming || cellWritePending(tab));
@@ -3274,7 +3306,7 @@ function renderExecutionSummary(summary) {
         fix.className = "kb-link kb-fix";
         fix.type = "button";
         fix.setAttribute("aria-haspopup", "dialog");
-        fix.append(aiIcon("WandSparkles", 14), "AI 修复");
+        fix.append(aiIcon("Wrench", 14), "AI 修复");
         fix.addEventListener("click", () => repairFailedSql(failure));
         detail.firstElementChild.append(fix);
       }
@@ -3313,15 +3345,7 @@ function renderOutput() {
     refs.editorResult.hidden = false;
     refs.redisConsolePanel.hidden = true;
     refs.resultEmpty.hidden = false;
-    const redisWelcome = driverForConnection(state.activeConnectionId) === "redis";
-    refs.resultEmpty.querySelector("h2").textContent = redisWelcome ? "浏览 Redis 键" : state.profiles.length ? "准备好，继续探索数据" : "让数据工作，更专注";
-    refs.resultEmpty.querySelector("p").textContent = redisWelcome ? "展开左侧逻辑库，选择键查看类型、值和过期时间，或打开命令台执行 Redis 命令。" : state.profiles.length
-      ? "打开一个查询，或从左侧选择数据库中的表。你的 SQL 草稿会自动保存。"
-      : "连接你的数据库，浏览数据、编写查询，在一个工作区完成。";
-    refs.emptyActions.hidden = false;
-    refs.welcomeFeatures.hidden = redisWelcome;
     refs.emptyNextAction.hidden = true;
-    refs.welcomeConnect.textContent = state.profiles.length ? "＋ 新建连接" : "＋ 连接数据库";
     refs.resultEmpty.dataset.state = "welcome";
     refs.resultGrid.hidden = true;
     refs.structurePanel.hidden = true;
@@ -3350,7 +3374,7 @@ function renderOutput() {
   refs.redisConsolePanel.hidden = true;
   const result = tab.result;
   const sqlQuery = isSqlQueryTab(tab);
-  resultGrid.viewport.setAttribute("aria-readonly", String(tab.mode !== "write" || (!tab.browse && !result.editTable && !tab.redisKey) ||
+  resultGrid.viewport.setAttribute("aria-readonly", String(tab.mode !== "write" || (!tab.browse && !result.editTable && tab.redisKey == null) ||
     (driverForTab(tab) === "sqlite" && (!sqliteGridTable(tab) || !tab.browse.primaryKeys?.length))));
   const mode = tab.structureOnly ? "structure" : tab.outputTab === "message" ? "message" : "result";
   const summary = mode === "message" ? tab.executionSummary || null : null;
@@ -3366,8 +3390,6 @@ function renderOutput() {
     refs[key].setAttribute("aria-selected", String(mode === name));
     refs[key].tabIndex = mode === name ? 0 : -1;
   }
-  refs.emptyActions.hidden = true;
-  refs.welcomeFeatures.hidden = true;
   const loadingBrowse = Boolean(tab.opening && tab.browse && !result.executed);
   refs.resultEmpty.dataset.state = tab.running ? "running" : tab.error ? "error" : "idle";
   refs.emptyNextAction.hidden = loadingBrowse || result.columns.length > 0 || (result.executed && !tab.error);
@@ -3385,10 +3407,10 @@ function renderOutput() {
       : result.executed
         ? "语句执行成功"
         : tab.browse && tab.tableView !== false ? "尚未加载表数据"
-          : tab.redisKey && tab.tableView !== false ? "尚未加载 Key 数据"
-            : "从一个查询开始";
+          : tab.redisKey != null && tab.tableView !== false ? "尚未加载 Key 数据"
+            : "尚未执行查询";
   refs.resultEmpty.querySelector("p").textContent = tab.running
-    ? "可以在其他标签继续工作。"
+    ? "执行期间可切换标签。"
     : loadingBrowse ? "正在读取表结构和数据。"
     : tab.cancelled
       ? "可以修改 SQL 后重新执行。"
@@ -3396,11 +3418,11 @@ function renderOutput() {
       ? tab.executionSummary?.failure ? "在摘要页查看错误详情。" : "在消息页查看错误详情。"
       : result.executed
         ? "这条语句没有返回结果集。"
-        : tab.redisKey
+        : tab.redisKey != null
           ? "点击加载数据，查看这个 Key 的内容。"
           : tab.browse && tab.tableView !== false
             ? "点击上方「刷新」加载表数据，或打开 SQL 编辑器调整查询。"
-            : tab.connectionId ? "编写 SQL 后按 ⌘ Enter 执行，也可以选中部分语句单独执行。" : "先选择一个数据库连接，再开始查询。";
+            : tab.connectionId ? shortcut("按 ⌘ Enter 执行全部 SQL 或选中语句。") : "先选择一个数据库连接，再开始查询。";
   refs.resultGrid.hidden = mode !== "result" || !result.columns.length;
   refs.structurePanel.hidden = mode !== "structure";
   refs.messagePanel.hidden = mode !== "message";
@@ -3457,7 +3479,7 @@ function renderOutput() {
         ? `${summary.count} 条语句 · ${Number(summary.elapsedMs || 0).toFixed(1)} ms${summary.outcome ? ` · ${summary.outcome}` : ""}`
       : !result.executed
         ? "尚未执行查询"
-        : `${sqlQuery ? "" : `${source} · `}${Number(result.elapsedMs || 0).toFixed(1)} ms${rowStatus}${result.truncated ? !tab.redisKey && driverForTab(tab) === "redis" ? " · 当前为部分输出，复制/导出仅包含预览" : result.truncatedReason === 'redis_result_size' ? ' · 当前值已截断，仅可查看/导出预览；请分段读取' : result.truncatedReason === 'redis_preview' ? ` · 当前为部分预览${Number.isFinite(tab.redisTotalCount) ? `（共 ${tab.redisTotalCount} 项）` : ''}，可在控制台继续读取` : ` · 已达${result.truncatedReason === "result_size" ? " 8 MiB" : " 1000 行"}上限` : ""}${tab.browse?.orderNotice ? ` · ${tab.browse.orderNotice}` : ""}`;
+        : `${sqlQuery ? "" : `${source} · `}${Number(result.elapsedMs || 0).toFixed(1)} ms${rowStatus}${result.truncated ? tab.redisKey == null && driverForTab(tab) === "redis" ? " · 当前为部分输出，复制/导出仅包含预览" : result.truncatedReason === 'redis_result_size' ? ' · 当前值已截断，仅可查看/导出预览；请分段读取' : result.truncatedReason === 'redis_preview' ? ` · 当前为部分预览${Number.isFinite(tab.redisTotalCount) ? `（共 ${tab.redisTotalCount} 项）` : ''}，可在控制台继续读取` : ` · 已达${result.truncatedReason === "result_size" ? " 8 MiB" : " 1000 行"}上限` : ""}${tab.browse?.orderNotice ? ` · ${tab.browse.orderNotice}` : ""}`;
   if (mode === "result" && sqlQuery && driverForTab(tab) === "sqlite" && tab.executionSummary?.count > 1 && !tab.error) {
     const { count, outcome } = tab.executionSummary;
     refs.resultMeta.textContent += ` · ${count} 条语句，显示末条结果${outcome ? ` · ${outcome}` : ""}`;
@@ -3499,7 +3521,7 @@ function renderOutput() {
     ? resultGrid.getSelectedRows()
     : [];
   const hasPrimaryKey = Boolean(tab.browse?.primaryKeys?.length);
-  refs.saveTableChanges.hidden = refs.discardTableChanges.hidden = (transferDriver === "sqlite" && (!sqliteTable || !hasPrimaryKey)) || mode !== "result" || !(tab.browse || result.editTable || tab.redisKey);
+  refs.saveTableChanges.hidden = refs.discardTableChanges.hidden = (transferDriver === "sqlite" && (!sqliteTable || !hasPrimaryKey)) || mode !== "result" || !(tab.browse || result.editTable || tab.redisKey != null);
   resultGrid.updateFooter();
   if (refs.newRow) {
     refs.newRow.hidden = !editableTable || mode !== "result";
@@ -3657,14 +3679,14 @@ function renderRedisConsole(tab) {
         </div>
       </article>`;
     }).reverse().join("")
-    : `<div class="redis-console-empty"><div class="redis-empty-symbol" aria-hidden="true">›_</div><h3>从一条命令开始</h3><p>命令、参数说明和 Key 补全，随输入出现。</p><div class="redis-command-examples"><button type="button" data-redis-example="PING"><code>PING</code><span>检查连接</span></button><button type="button" data-redis-example="INFO server"><code>INFO server</code><span>实例信息</span></button><button type="button" data-redis-example="SCAN 0 MATCH * COUNT 100"><code>SCAN 0</code><span>浏览 Key</span></button></div></div>`;
+    : `<div class="redis-console-empty"><h3>暂无执行记录</h3><p>选择示例填入命令台，按 ${shortcut("⌘ ↵")} 执行。</p><div class="redis-command-examples"><button type="button" data-redis-example="PING"><code>PING</code><span>检查连接</span></button><button type="button" data-redis-example="INFO server"><code>INFO server</code><span>实例信息</span></button><button type="button" data-redis-example="SCAN 0 MATCH * COUNT 100"><code>SCAN 0</code><span>浏览 Key</span></button></div></div>`;
   output.scrollTop = 0;
 }
 function structurePlaceholder(tab) {
   const noun = structureNoun(tab?.inspectedObject || tab?.browse);
   if (tab?.structurePending) return `正在读取 ${tab.inspectedObject?.name || tab.browse?.name || tab.title || "对象"} ${noun}…`;
   if (tab?.structureOnly) return `正在准备 ${tab.inspectedObject?.name || "对象"} 的${noun}`;
-  if (tab?.redisKey) return "Redis key 没有表结构";
+  if (tab?.redisKey != null) return "Redis key 没有表结构";
   if (tab?.browse) return "尚未加载对象结构";
   return "当前查询未绑定对象";
 }
@@ -4910,11 +4932,13 @@ async function closeTabsByIds(ids) {
   if (!await confirmDiscardCellEdits(state.tabs.filter(tab => idSet.has(tab.id)))) return;
   for (const tab of state.tabs) if (idSet.has(tab.id) && tab.console) void releaseRedisConsoleSession(tab);
   if (idSet.size === state.tabs.length) {
+    const returnFocus = refs.queryTabs.contains(document.activeElement);
     state.tabs = [];
     state.activeTabId = null;
     state.editor.setState(makeEditorState({ sql: "", mode: "write" }));
     renderTabs();
     renderOutput();
+    if (returnFocus && !activeExecutionTab()) refs.addQueryTab.focus({ preventScroll: true });
     updateCursor();
     persistTabs();
     return;
@@ -5344,6 +5368,10 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   const selection = editorState?.selection.main;
   const rawSelection = selection && !tab.browse ? editorState.sliceDoc(selection.from, selection.to) : "";
   const selected = rawSelection.trim();
+  if (rawSelection && !selected) {
+    showToast("选区内没有 SQL，请重新选择或取消选区", "error");
+    return;
+  }
   const rawSql = tab.browse ? browseSql(pagingRequest ? { ...tab.browse, page: pagingRequest.page } : tab.browse) : tab.sql;
   const sqlText = tab.console
     ? (redisEditor?.executionText() || tab.sql || "").trim()
@@ -5355,7 +5383,7 @@ async function runQuery({ preserveResult = false, pagingRequest = null, preserve
   const connectionId = tab.connectionId || state.activeConnectionId;
   if (!connectionId) {
     showToast("请先选择数据库连接", "error");
-    refs.connectionModal.showModal();
+    focusConnections();
     return;
   }
   const profile = state.profiles.find((item) => item.id === connectionId);
@@ -6052,6 +6080,7 @@ async function applyMutation(event) {
   if (sqlite && (state.mutation !== mutation || activeTab() !== tab || tab.result !== mutation.result || tab.mode !== "write" ||
       !sqliteGridTable(tab) || cellWritePending(tab) || mutationTxOpen !== state.transactionKeys.has(transactionKey(tab.connectionId, tabDatabase(tab))))) {
     refs.mutationFeedback.textContent = "表数据或事务状态已改变，请关闭窗口并刷新后重试";
+    refs.mutationFeedback.classList.add("error");
     return;
   }
   refs.applyMutation.disabled = true;
@@ -6928,10 +6957,12 @@ function renderConnectionDriver() {
   const value = selectedConnectionDriver();
   const option = refs.connectionDriverMenu?.querySelector(`[data-driver="${CSS.escape(value)}"]`);
   const label = option?.querySelector("strong")?.textContent || (value === "redis" ? "Redis" : value === "mysql" ? "MySQL" : "PostgreSQL");
-  const icon = option?.querySelector(".driver-picker-icon")?.textContent || (value === "redis" ? "R" : value === "mysql" ? "M" : "PG");
   if (refs.connectionDriverValue) refs.connectionDriverValue.textContent = label;
-  if (refs.connectionDriverIcon) refs.connectionDriverIcon.textContent = icon;
+  refs.connectionDriverTrigger.dataset.driver = value;
+  refs.connectionDriverIcon.innerHTML = driverIcon(value);
   refs.connectionDriverMenu?.querySelectorAll("[data-driver]").forEach((item) => {
+    const mark = item.querySelector(".driver-picker-icon");
+    if (mark && !mark.firstElementChild) mark.innerHTML = driverIcon(item.dataset.driver);
     item.setAttribute("aria-selected", String(item.dataset.driver === value));
   });
 }
@@ -6968,6 +6999,7 @@ function setConnectionDriver(value) {
     refs.connectionTls.checked = Boolean(transport?.tls);
     setConnectionCertificate(transport?.ca);
     showFeedback("");
+    refs.connectionPort.value = portOnDriverChange(selectedConnectionDriver(), value, refs.connectionPort.value);
     refs.connectionDatabase.value = defaultConnectionDatabase(value);
     if (["", "localhost", "127.0.0.1"].includes(refs.connectionHost.value)) refs.connectionHost.value = value === "redis" ? "127.0.0.1" : "localhost";
     if (!refs.connectionUser.value || refs.connectionUser.dataset.defaultUser === "true") {
@@ -6976,7 +7008,6 @@ function setConnectionDriver(value) {
     }
   }
   refs.connectionDriver.value = value;
-  renderConnectionDriver();
   updateConnectionFormForDriver();
 }
 function closeConnectionDriverMenu() {
@@ -7011,8 +7042,6 @@ function updateConnectionFormForDriver() {
   const isTlsDriver = postgres || isRedis || isMysql;
   renderConnectionDriver();
   if (refs.connectionModal) refs.connectionModal.classList.toggle("redis-driver", isRedis);
-  const eyebrow = refs.connectionModal?.querySelector(".eyebrow");
-  if (eyebrow) eyebrow.textContent = driverName({ driver }).toUpperCase();
   if (refs.connectionDatabaseLabel) refs.connectionDatabaseLabel.textContent = isRedis ? "默认逻辑库" : "数据库";
   if (refs.connectionUserLabel) refs.connectionUserLabel.textContent = isRedis ? "ACL 用户（可选）" : "用户名";
   if (refs.connectionDatabase) {
@@ -7035,9 +7064,6 @@ function updateConnectionFormForDriver() {
   refs.connectionCaField.hidden = !showCa;
   refs.connectionCaPath.disabled = refs.chooseConnectionCa.disabled = refs.clearConnectionCa.disabled = !showCa;
   refs.connectionHost?.removeAttribute("placeholder");
-  const defaultPort = isRedis ? "6379" : isMysql ? "3306" : "5432";
-  if (refs.connectionPort && (!refs.connectionPort.value || ["5432", "6379", "3306"].includes(refs.connectionPort.value)))
-    refs.connectionPort.value = defaultPort;
   const note = refs.connectionModal?.querySelector(".form-note");
   if (note) note.textContent = local
     ? "打开已有文件。右键标签可关闭只读模式。可批量执行 SQL，失败时撤销本批次。需要分次写入时可先开始事务。"
@@ -7062,7 +7088,7 @@ function profileFromForm() {
     name: refs.connectionName.value.trim(),
     host: refs.connectionHost.value.trim(),
     driver,
-    port: Number(refs.connectionPort.value || (driver === "redis" ? 6379 : isMysqlProtocol(driver) ? 3306 : 5432)),
+    port: Number(refs.connectionPort.value || defaultPort(driver)),
     database: refs.connectionDatabase.value.trim(),
     user: refs.connectionUser.value.trim(),
     sslMode: driver === "postgres" && tls ? "verify-full" : "disable",
@@ -7080,10 +7106,9 @@ function fillConnection(profile = null) {
   refs.sqliteFile.value = profile?.sqlitePath || "";
   refs.connectionDriverTrigger.disabled = profile?.driver === "sqlite";
   refs.connectionDriverMenu.querySelector('[data-driver="sqlite"]').disabled = Boolean(profile && profile.driver !== "sqlite");
-  renderConnectionDriver();
   refs.connectionName.value = profile?.name || "";
   refs.connectionHost.value = profile?.host ?? "localhost";
-  refs.connectionPort.value = profile?.port || (profile?.driver === "redis" ? 6379 : profile?.driver === "mysql" ? 3306 : 5432);
+  refs.connectionPort.value = profile?.port || defaultPort(selectedConnectionDriver()) || "";
   connectionPickerRevision++;
   connectionTransports.clear();
   const postgres = selectedConnectionDriver() === "postgres";
@@ -7359,11 +7384,7 @@ function bindEvents() {
   document.addEventListener("click", (event) => {
     if (!event.target.closest("#themePicker") && !refs.themeMenu.hidden) closeThemeMenu();
   });
-  refs.newConnection.addEventListener("click", () => {
-    fillConnection();
-    refs.connectionModal.showModal();
-    refs.connectionName.focus();
-  });
+  refs.newConnection.addEventListener("click", () => openNewConnection());
   refs.databaseSearch?.addEventListener("input", renderDatabasePicker);
   refs.databaseSelectAll?.addEventListener("change", () => {
     const query = (refs.databaseSearch?.value || "").trim().toLowerCase();
@@ -7429,10 +7450,6 @@ function bindEvents() {
   };
   refs.cancelDatabasePicker?.addEventListener("click", closeDatabasePicker);
   refs.closeDatabasePicker?.addEventListener("click", closeDatabasePicker);
-  refs.emptyNewConnection?.addEventListener("click", () => {
-    fillConnection();
-    refs.connectionModal.showModal();
-  });
   refs.closeConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
   refs.cancelConnection.addEventListener("click", () => dismissDialog(refs.connectionModal));
   refs.sqliteFile.addEventListener("input", () => { connectionPickerRevision++; });
@@ -7517,11 +7534,6 @@ function bindEvents() {
       refs.connectionSearch.value = "";
       renderConnections();
       refs.connectionSearch.focus();
-      return;
-    }
-    if (event.target.closest("#emptyNewConnection")) {
-      fillConnection();
-      refs.connectionModal.showModal();
       return;
     }
     const edit = event.target.closest("[data-edit-id]");
@@ -7658,14 +7670,6 @@ function bindEvents() {
     }
     // Native summary clicks otherwise toggle the whole row, including labels.
     if (event.target.closest('summary')) event.preventDefault();
-    if (event.target.closest('[data-tree-connect]')) {
-      if (!state.profiles.length) refs.newConnection.click();
-      else {
-        workspaceLayout.showPane("connections");
-        refs.connectionSearch.focus();
-      }
-      return;
-    }
     if (event.target.closest('[data-clear-object-search]')) {
       refs.objectSearch.value = "";
       renderTree();
@@ -7880,7 +7884,7 @@ function bindEvents() {
     }
     if (action === "copy") {
       try {
-        await copyText(key);
+        await copyText(key, { allowEmpty: true });
         showToast("已复制 Redis key");
       } catch {
         showToast("复制失败", "error");
@@ -7894,7 +7898,7 @@ function bindEvents() {
         return;
       }
       if (targetTab && resultGrid.getCellEditDraft(targetTab.result?.rows)) return showToast('请先保存或取消这个 Key 的未保存修改', 'error');
-      if (!await confirmAction(`删除后无法恢复。请确认执行位置和 Key 名称。`, { title: '删除 Key', detail: `${redisLocation({ database: contextDatabase, connectionName: state.profiles.find(profile => profile.id === connectionId)?.name })}\n${key}`, acceptLabel: '删除 Key' })) return;
+      if (!await confirmAction(`删除后无法恢复。请确认执行位置和 Key 名称。`, { title: '删除 Key', detail: `${redisLocation({ database: contextDatabase, connectionName: state.profiles.find(profile => profile.id === connectionId)?.name })}\n${redisKeyLabel(key)}`, acceptLabel: '删除 Key' })) return;
       try {
         await call("delete_redis_key", { connectionId, database: contextDatabase, key, readOnly: false });
         closeTabsByIds(state.tabs.filter((tab) => tab.redisKey === key && tab.connectionId === connectionId && redisTabDatabase(tab) === contextDatabase).map((tab) => tab.id));
@@ -7984,7 +7988,10 @@ function bindEvents() {
   refs.newRedisKey.addEventListener("click", () => openRedisCreate(state.activeConnectionId, state.redisActiveDatabase));
   refs.addQueryTab.addEventListener("click", () => addTab());
   refs.showWorkspaceTabs.addEventListener("click", () => workspaceTabPalette.open());
-  new ResizeObserver(updateTabOverflow).observe(refs.queryTabs.parentElement);
+  new ResizeObserver(() => {
+    updateTabOverflow();
+    refs.queryTabs.querySelector(".query-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }).observe(refs.queryTabs.parentElement);
   refs.querySchemaBack.addEventListener("click", () => {
     const tab = activeTab();
     if (queryTargetLocked(tab)) return;
@@ -7992,9 +7999,8 @@ function bindEvents() {
     renderQueryTarget(tab);
     refs.querySchemaSearch.focus();
   });
-  refs.welcomeConnect.addEventListener("click", () => refs.newConnection.click());
-  refs.welcomeQuery.addEventListener("click", () => addTab());
-  refs.aiSettings.prepend(aiIcon("Sparkles"));
+  refs.redisMark.innerHTML = driverIcon("redis");
+  refs.aiSettings.prepend(aiIcon("Settings2"));
   refs.aiSettings.addEventListener("click", configureAi);
   refs.openCommands.addEventListener("click", () => commandPalette.open());
   refs.showShortcuts.addEventListener("click", () => refs.shortcutsModal.showModal());
@@ -8002,10 +8008,7 @@ function bindEvents() {
   refs.emptyNextAction.addEventListener("click", () => runEmptyResultAction(activeTab(), {
     stop: () => refs.stopQuery.click(),
     message: () => refs.messageTab.click(),
-    connect: () => {
-      if (!state.profiles.length) refs.newConnection.click();
-      else commandPalette.open("连接");
-    },
+    connect: focusConnections,
     tableSql: () => refs.openTableSql.click(),
     refresh: () => refs.refreshTableData.click(),
     editor: () => state.editor?.focus(),
@@ -8073,7 +8076,7 @@ function bindEvents() {
       addTab(sql, tab.connectionId, null, { database: object.database || tabDatabase(tab), schema: object.schema });
       return;
     }
-    if (!tab?.browse && !tab?.redisKey) return;
+    if (!tab?.browse && tab?.redisKey == null) return;
     if (tab.browse) {
       const query = addTab(tab.sql, tab.connectionId, null, { database: tabDatabase(tab), schema: tabSchema(tab) });
       if (query) {
@@ -8084,8 +8087,8 @@ function bindEvents() {
       return;
     }
     tab.tableView = false;
-    if (tab.redisKey && !tab.sql) tab.sql = `GET "${tab.redisKey.replaceAll('"', '\\"')}"`;
-    if (tab.redisKey) setEditorValue(tab.sql);
+    if (tab.redisKey != null && !tab.sql) tab.sql = `GET "${tab.redisKey.replaceAll('"', '\\"')}"`;
+    if (tab.redisKey != null) setEditorValue(tab.sql);
     renderTabs();
     renderOutput();
     state.editor?.focus();
@@ -8103,7 +8106,7 @@ function bindEvents() {
       return;
     }
     if (!tab) return;
-    if (tab?.redisKey) {
+    if (tab?.redisKey != null) {
       if (tab.refreshing || !await confirmDiscardCellEdits([tab]) || activeTab() !== tab) return;
       const connectionId = tab.connectionId || state.activeConnectionId;
       const database = redisTabDatabase(tab);
@@ -8256,8 +8259,8 @@ function bindEvents() {
     try {
       await call("create_redis_key", { request: { ...pending,
         key, keyType: refs.redisCreateType.value,
-        value: refs.redisCreateValue.value, field: refs.redisCreateField.value,
-        score: Number(refs.redisCreateScore.value), ttl: Number(refs.redisCreateTtl.value), readOnly: false } });
+        value: refs.redisCreateValue.value, field: refs.redisCreateField.disabled ? '' : refs.redisCreateField.value,
+        score: refs.redisCreateScore.disabled ? 0 : Number(refs.redisCreateScore.value), ttl: Number(refs.redisCreateTtl.value), readOnly: false } });
       created = true;
       state.pendingRedisCreate = null;
       refs.redisCreateModal.close();
@@ -8425,7 +8428,7 @@ function bindEvents() {
       for (const tab of state.tabs) {
         if (!pending.duplicate && tab.redisKey === pending.key && tab.connectionId === pending.connectionId && redisTabDatabase(tab) === pending.database) {
           tab.redisKey = newKey;
-          tab.title = newKey;
+          tab.title = redisKeyLabel(newKey);
         }
       }
       persistTabs();
@@ -8510,7 +8513,7 @@ function bindEvents() {
       const current = activeExecutionTab();
       const content = driverForTab(current) === "sqlite" ? (await readTransferFile(file, { format: "sql" })).sql : await file.text();
       if (activeExecutionTab() !== current) throw new Error("当前标签已改变，请重新选择文件");
-      const reusable = current && !current.sql.trim() && !current.browse && !current.redisKey && !current.structureOnly && !current.console && !current.running;
+      const reusable = current && !current.sql.trim() && !current.browse && current.redisKey == null && !current.structureOnly && !current.console && !current.running;
       if (!reusable && !addTab("", current?.connectionId || state.activeConnectionId, null, { newQuery: true })) return;
       setEditorValue(content);
       const tab = activeTab();
@@ -8581,7 +8584,7 @@ function bindEvents() {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" || event.altKey || event.shiftKey) return;
     if (event.isComposing || event.keyCode === 229 || resultGrid.editorComposing || document.querySelector('dialog[open]')) return;
     const tab = activeTab();
-    if (state.redisConsole || !tab || !(tab.browse || tab.redisKey) || (tab.outputTab || "result") !== "result" ||
+    if (state.redisConsole || !tab || !(tab.browse || tab.redisKey != null) || (tab.outputTab || "result") !== "result" ||
         (tab.tableView === false && !event.target.closest?.('#resultGrid'))) return;
     event.preventDefault();
     event.stopPropagation();
@@ -8623,10 +8626,10 @@ function bindEvents() {
       } else if (key === "t") {
         event.preventDefault();
         addTab();
-      } else if (key === "k") {
+      } else if (key === "o" && !event.shiftKey && !event.altKey) {
         event.preventDefault();
-        workspaceLayout.showPane("objects");
-        refs.objectSearch.focus();
+        if (driverForTab(activeExecutionTab()) === "redis") showToast("请切换到 SQL 连接后打开文件");
+        else refs.importSql.click();
       } else if (key === "s") {
         event.preventDefault();
         if (activeTab() && !refs.saveSql.hidden) refs.saveSql.click();
@@ -8643,7 +8646,11 @@ function bindEvents() {
     if (event.isComposing || event.keyCode === 229 || resultGrid.editorComposing || state.editor?.compositionStarted || document.querySelector('dialog[open]')) return;
     event.preventDefault(); event.stopPropagation(); textInputIme.finish();
     if (key === 'p') commandPalette.open();
-    else if (key === 'k' && event.shiftKey) { workspaceLayout.showPane('objects'); refs.objectSearch.focus(); }
+    else if (key === 'k' && event.shiftKey) {
+      if (!state.activeConnectionId) focusConnections();
+      else if (refs.objectSearch.disabled) showToast('连接后可搜索数据库对象');
+      else { workspaceLayout.showPane('objects'); refs.objectSearch.focus(); }
+    }
     else if (key === 'k') objectQuickOpen.open();
     else if (!refs.locateColumn.disabled) columnNavigator.open(refs.locateColumn);
     else showToast('请先打开表数据或执行查询，再定位列');
@@ -8818,8 +8825,7 @@ const commandPalette = createCommandPalette({
   getCommands: () => [
     { id: "new-query", title: newWorkspaceLabel(), description: newWorkspaceLabel() === "新建命令台" ? "打开 Redis 命令台" : "打开一个 SQL 草稿", keywords: "redis console sql query", shortcut: "⌘ T", group: "常用操作", run: () => addTab() },
     { id: "new-connection", title: "新建连接", description: "PostgreSQL、MySQL、MariaDB、SQLite 或 Redis", keywords: "connect database", group: "常用操作", run: () => refs.newConnection.click() },
-    { id: "ai-model", title: "AI 模型设置", description: "配置智能导入与 SQL 修复使用的模型", keywords: "llm ollama chat completions", group: "常用操作", run: configureAi },
-    { id: "search-objects", title: "快速打开对象", description: "搜索已加载的表、字段和 Redis key；Shift+Enter 看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
+    { id: "search-objects", title: "快速打开对象", description: "表、字段或 Redis Key，⇧ ↵ 查看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
     { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: shortcut('⌘ J'), group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
     { id: 'pending-work', title: '查看待处理修改', description: '查找未保存的表和未提交的事务', group: '常用操作', run: () => attentionPalette.open() },
     ...(["sqlite", "mysql", "postgres"].includes(driverForTab(activeTab())) ? [
@@ -8829,10 +8835,10 @@ const commandPalette = createCommandPalette({
         disabled: !activeTab()?.browse || activeTab()?.mode !== "write" || refs.dataImportButton.disabled || refs.dataImportButton.hidden,
         run: () => refs.dataImportButton.click() },
     ] : []),
-    { id: "query-structure", title: "查看 SQL 引用的表结构", description: "只引用一张表时直接打开；引用多张表时用快速打开选择", group: "当前查询",
+    { id: "query-structure", title: "查看 SQL 引用的表结构", description: "多张表可在列表中选择", group: "当前查询",
       disabled: !activeTab()?.connectionId || driverForTab(activeTab()) === "redis" || Boolean(activeTab()?.console), run: () => void showReferencedStructure() },
     { id: "format-sql", title: "格式化 SQL", disabled: refs.formatQuery.disabled || refs.formatQuery.hidden || !activeTab(), group: "当前查询", run: () => refs.formatQuery.click() },
-    { id: "open-sql", title: "打开 SQL 文件", disabled: Boolean(activeExecutionTab()?.console || driverForTab(activeExecutionTab()) === "redis"), group: "常用操作", run: () => refs.importSql.click() },
+    { id: "open-sql", title: "打开 SQL 文件", shortcut: "⌘ O", disabled: Boolean(activeExecutionTab()?.console || driverForTab(activeExecutionTab()) === "redis"), group: "常用操作", run: () => refs.importSql.click() },
     { id: "save-sql", title: "保存 SQL 文件", shortcut: "⌘ S", disabled: !activeTab() || refs.saveSql.hidden, group: "当前查询", run: () => refs.saveSql.click() },
     ...workspaceTabCommands(),
     ...state.profiles.map(profile => ({ id: `connection-${profile.id}`, title: profile.name, description: `${driverName(profile)} · ${connectionEndpoint(profile)}`, keywords: "连接 connection", group: "数据库连接", run: async () => {
@@ -8842,6 +8848,7 @@ const commandPalette = createCommandPalette({
     } })),
     ...Object.entries(themeLabels).map(([theme, name]) => ({ id: `theme-${theme}`, title: theme === "system" ? "跟随系统外观" : `切换到${name}主题`, keywords: "theme appearance 外观", group: "外观与布局", run: () => applyTheme(theme) })),
     { id: "reset-layout", title: "重置工作区布局", group: "外观与布局", run: () => refs.resetLayout.click() },
+    { id: "ai-model", title: "AI 模型设置", description: "智能导入与 SQL 修复使用的模型", keywords: "llm ollama chat completions", group: "设置", run: configureAi },
     { id: "shortcuts", title: "键盘快捷键", group: "帮助", run: () => refs.shortcutsModal.showModal() },
   ].map(command => command.shortcut ? { ...command, shortcut: shortcut(command.shortcut) } : command),
   onError: error => showToast(errorText(error), "error"),

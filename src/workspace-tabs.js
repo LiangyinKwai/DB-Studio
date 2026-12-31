@@ -9,7 +9,7 @@ export function restorableWorkspaceTabs(value) {
     if (!tab || typeof tab.sql !== "string" || tab.console === true) return [];
     const sql = legacyStructureHint.test(tab.sql) ? "" : tab.sql;
     const structure = tab.openedObjectView === "structure" || tab.structureOnly === true ||
-      (!tab.browse && !tab.redisKey && /^结构 · /u.test(tab.title || ""));
+      (!tab.browse && tab.redisKey == null && /^结构 · /u.test(tab.title || ""));
     if (!structure) return [{ ...tab, sql }];
     if (!sql.trim()) return [];
     // Earlier versions exposed an editor inside restored structure tabs.

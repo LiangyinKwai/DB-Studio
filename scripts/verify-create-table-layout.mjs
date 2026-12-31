@@ -24,7 +24,7 @@ const bundled = await build({ stdin: { contents: `
   });
   window.layoutHarnessReady = true;
 `, resolveDir: root, sourcefile: 'create-table-layout-harness.js', loader: 'js' }, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false });
-const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['styles', 'themes', 'workspace', 'app-select', 'selection', 'scrollbars'].map(name => `<link rel="stylesheet" href="/src/${name}.css">`).join('')}</head><body data-theme="dark"><script type="module" src="/harness.js"></script></body></html>`;
+const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['styles', 'themes', 'workspace', 'structure', 'app-select', 'scrollbars', 'selection', 'dialogs'].map(name => `<link rel="stylesheet" href="/src/${name}.css">`).join('')}</head><body data-theme="dark"><script type="module" src="/harness.js"></script></body></html>`;
 const server = createServer((req, res) => {
   if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
   if (req.url === '/harness.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundled.outputFiles[0].text); return; }

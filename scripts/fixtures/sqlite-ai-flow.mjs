@@ -114,6 +114,12 @@ export async function verifySqliteAi({ page, query, run, openTable, saved, calls
     await settings.locator('[data-status]').filter({ hasText: 'HTTPS' }).waitFor();
     assert.equal(received.length, 0);
     await config.fill(endpoint + '/');
+    await settings.locator('[data-preset="ollama"]').click();
+    await settings.locator('[data-model]').fill('other-local-model');
+    await settings.locator('[data-preset="custom"]').click();
+    assert.equal(await config.inputValue(), endpoint);
+    assert.equal(await settings.locator('[data-model]').inputValue(), 'keybay-test');
+    assert.equal(received.length, 0, 'switching presets restores drafts without sending a request');
     await key.fill(token);
     await directory.check({ page, settings, endpoint, inspectLayout });
     assert.equal(received.length, 0);

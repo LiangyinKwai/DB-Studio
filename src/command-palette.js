@@ -1,8 +1,11 @@
+import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
+
 const normalizeSearch = (value) => String(value ?? "").normalize("NFKC").toLocaleLowerCase().trim();
 
 /** Match every search term and prefer titles over supplementary search metadata. */
 export function filterCommands(commands, query = "") {
   const search = normalizeSearch(query);
+  if (!search) return commands.slice();
   const terms = search.split(/\s+/u).filter(Boolean);
   return commands
     .map((command, index) => {
@@ -28,18 +31,33 @@ export function filterCommands(commands, query = "") {
     .map(({ command }) => command);
 }
 
+export function groupCommands(commands, query) {
+  const groups = new Map();
+  for (const command of filterCommands(commands, query)) {
+    const name = command.group || "操作";
+    if (!groups.has(name)) groups.set(name, { name, members: [], disabled: true });
+    const group = groups.get(name);
+    group.members.push(command);
+    if (!command.disabled) group.disabled = false;
+  }
+  // On the launcher, a whole group of query tools may be unavailable.
+  // Keep it searchable without pushing usable connections below the fold.
+  const grouped = [...groups.values()];
+  return normalizeSearch(query) ? grouped : grouped.sort((a, b) => Number(a.disabled) - Number(b.disabled));
+}
+
 let paletteSequence = 0;
 
 /** Creates a local dialog. The caller owns global shortcuts and available actions. */
-export function createCommandPalette({ getCommands, onError = console.error, title = '快速操作', subtitle = '搜索命令、连接与查询', placeholder = '输入命令或名称…', emptyTitle = '未找到匹配的操作', emptyDescription = '试试更短的关键词，或搜索连接和查询名称。', actionLabel = '执行' }) {
+export function createCommandPalette({ getCommands, onError = console.error, title = '快速操作', subtitle = '', placeholder = '搜索命令、连接或查询…', emptyTitle = '未找到匹配的操作', emptyDescription = '可按操作名称、连接名或数据库名搜索。', actionLabel = '执行' }) {
   const prefix = `command-palette-${++paletteSequence}`;
   const dialog = document.createElement("dialog");
   dialog.className = "command-palette";
   dialog.setAttribute("aria-labelledby", `${prefix}-title`);
   dialog.innerHTML = `
     <div class="command-palette-heading">
-      <h2 id="${prefix}-title">快速操作</h2>
-      <span>搜索命令、连接与查询</span>
+      <h2 id="${prefix}-title"></h2>
+      <span></span>
     </div>
     <div class="command-palette-search">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
@@ -48,8 +66,8 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
     </div>
     <div class="command-palette-results" id="${prefix}-list" role="listbox" aria-label="可用操作"></div>
     <div class="command-palette-empty" hidden>
-      <strong>未找到匹配的操作</strong>
-      <span>试试更短的关键词，或搜索连接和查询名称。</span>
+      <strong></strong>
+      <span></span>
     </div>
     <div class="command-palette-footer">
       <span><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 执行</span>
@@ -63,10 +81,10 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
   const count = dialog.querySelector(".command-palette-count");
   dialog.querySelector('h2').textContent = title;
   dialog.querySelector('.command-palette-heading > span').textContent = subtitle;
+  results.setAttribute('aria-label', title);
+  dialog.querySelector('.command-palette-close').setAttribute('aria-label', `关闭${title}`);
   input.placeholder = placeholder;
   input.setAttribute('aria-label', `搜索${title}`);
-  empty.querySelector('strong').textContent = emptyTitle;
-  empty.querySelector('span').textContent = emptyDescription;
   dialog.querySelector('.command-palette-footer > span:first-child').lastChild.textContent = ` ${actionLabel}`;
   let commands = [];
   let visible = [];
@@ -75,6 +93,7 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
 
   const restoreFocus = () => {
     input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
     const target = previousFocus;
     previousFocus = null;
     if (target?.isConnected) target.focus({ preventScroll: true });
@@ -88,16 +107,8 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
 
   const select = (index, scroll = true) => {
     selectedIndex = index;
-    results.querySelectorAll("[role='option']").forEach((option) => {
-      option.setAttribute("aria-selected", String(Number(option.dataset.index) === index));
-    });
     const option = index < 0 ? null : results.querySelector(`[data-index="${index}"]`);
-    if (option) {
-      input.setAttribute("aria-activedescendant", option.id);
-      if (scroll) option.scrollIntoView({ block: "nearest" });
-    } else {
-      input.removeAttribute("aria-activedescendant");
-    }
+    selectPaletteOption(input, option, scroll);
   };
 
   const run = (index) => {
@@ -112,25 +123,19 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
   };
 
   const render = () => {
-    const matches = filterCommands(commands, input.value);
-    const groups = new Map();
-    for (const command of matches) {
-      const group = command.group || "操作";
-      if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push(command);
-    }
+    const groups = groupCommands(commands, input.value);
     // Keep keyboard movement in the same order as the grouped visual results.
-    visible = [...groups.values()].flat();
+    visible = groups.flatMap(group => group.members);
     results.replaceChildren();
     let index = 0;
-    for (const [name, members] of groups) {
+    for (const { name, members, disabled } of groups) {
       const group = document.createElement("div");
       group.className = "command-palette-group";
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", name);
       const heading = document.createElement("div");
       heading.className = "command-palette-group-title";
-      heading.textContent = name;
+      heading.textContent = disabled ? `${name} · 暂不可用` : name;
       heading.setAttribute("aria-hidden", "true");
       group.append(heading);
       for (const command of members) {
@@ -142,6 +147,7 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
         option.dataset.index = String(optionIndex);
         option.tabIndex = -1;
         option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
         option.setAttribute("aria-disabled", String(Boolean(command.disabled)));
         option.disabled = Boolean(command.disabled);
         const copy = document.createElement("span");
@@ -149,11 +155,13 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
         const title = document.createElement("span");
         title.className = "command-palette-option-title";
         title.textContent = command.title;
+        title.title = command.title;
         copy.append(title);
         if (command.description) {
           const description = document.createElement("span");
           description.className = "command-palette-description";
           description.textContent = command.description;
+          description.title = command.description;
           copy.append(description);
         }
         option.append(copy);
@@ -162,12 +170,6 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
           shortcut.className = "command-palette-shortcut";
           shortcut.textContent = command.shortcut;
           option.append(shortcut);
-        }
-        if (command.disabled) {
-          const disabledLabel = document.createElement("span");
-          disabledLabel.className = "command-palette-unavailable";
-          disabledLabel.textContent = "暂不可用";
-          option.append(disabledLabel);
         }
         option.addEventListener("pointermove", () => {
           if (!command.disabled && selectedIndex !== optionIndex) select(optionIndex, false);
@@ -181,9 +183,13 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
     }
     empty.hidden = visible.length > 0;
     results.hidden = visible.length === 0;
-    count.textContent = `${visible.length} 项操作`;
-    select(visible.findIndex((command) => !command.disabled), false);
+    if (!visible.length) {
+      empty.querySelector('strong').textContent = commands.length ? '没有匹配项' : emptyTitle;
+      empty.querySelector('span').textContent = commands.length ? '调整关键词或清空搜索。' : emptyDescription;
+    }
+    count.textContent = `${visible.length} 项`;
     results.scrollTop = 0;
+    select(visible.findIndex((command) => !command.disabled), dialog.open);
   };
 
   const open = (initialQuery = "") => {
@@ -195,37 +201,17 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
       if (!dialog.open) dialog.showModal();
       input.setAttribute("aria-expanded", "true");
       input.focus({ preventScroll: true });
+      if (selectedIndex > 0) select(selectedIndex);
     } catch (error) {
       onError(error);
     }
   };
 
-  input.addEventListener("input", render);
-  input.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      run(selectedIndex);
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const enabled = visible.map((command, index) => command.disabled ? -1 : index).filter((index) => index !== -1);
-    if (!enabled.length) return;
-    const current = enabled.indexOf(selectedIndex);
-    const next = event.key === "Home" ? 0
-      : event.key === "End" ? enabled.length - 1
-      : event.key === "ArrowDown" ? (current + 1) % enabled.length
-      : (current - 1 + enabled.length) % enabled.length;
-    select(enabled[next]);
+  bindPaletteInput({
+    input, dialog, render, items: () => visible, selected: () => selectedIndex,
+    select, confirm: run, close,
   });
   dialog.querySelector(".command-palette-close").addEventListener("click", close);
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    close();
-  });
   dialog.addEventListener("close", () => {
     if (!dialog.open) restoreFocus();
   });

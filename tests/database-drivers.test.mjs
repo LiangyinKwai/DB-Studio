@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MariaSQL, SQLite } from '@codemirror/lang-sql';
-import { connectionEndpoint, driverName, flatCatalog, sqlDialect, sqliteProfile, workspaceProfile } from '../src/database-drivers.js';
+import { connectionEndpoint, defaultPort, portOnDriverChange, driverName, flatCatalog, sqlDialect, sqliteProfile, workspaceProfile } from '../src/database-drivers.js';
 import { tablePageSql, browseFilterSql } from '../src/browse-filter.js';
 import { orderedObjectGroups } from '../src/object-tree.js';
 import { buildTableDdl } from '../src/table-ddl.js';
@@ -9,6 +9,19 @@ import { encodeDelimited } from '../src/data-transfer.js';
 import { formatCellValue } from '../src/result-grid.js';
 import { sqlExecutionInfo } from '../src/sql-execution.js';
 import { queryStructureObjects } from '../src/sql-catalog.js';
+
+test("the launcher and connection form share network defaults and omit ports for files", () => {
+  assert.deepEqual(["postgres", "mysql", "mariadb", "redis", "sqlite"].map(defaultPort),
+    [5432, 3306, 3306, 6379, null]);
+});
+
+test("switching drivers changes only the old default port and preserves a custom endpoint", () => {
+  assert.equal(portOnDriverChange("postgres", "mysql", "5432"), "3306");
+  assert.equal(portOnDriverChange("postgres", "redis", "3306"), "3306");
+  assert.equal(portOnDriverChange("mysql", "redis", "13306"), "13306");
+  assert.equal(portOnDriverChange("redis", "sqlite", "6379"), "");
+  assert.equal(portOnDriverChange("sqlite", "mariadb", ""), "3306");
+});
 
 test("MariaDB keeps its provider identity and uses MySQL workflows", () => {
   const saved = { driver: "mariadb", host: "db", port: 3306 };

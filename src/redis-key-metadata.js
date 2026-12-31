@@ -16,3 +16,10 @@ export function redisPageKeyType(page, key) {
   if (page?.keyTypes instanceof Map) return page.keyTypes.get(key);
   return page?.keyTypes && Object.hasOwn(page.keyTypes, key) ? page.keyTypes[key] : undefined;
 }
+
+// A label is never the identity sent to Redis. SCAN can return an empty
+// name, leading/trailing spaces or control characters in an existing key.
+export function redisKeyLabel(key) {
+  if (key === '') return '（空键名）';
+  return /[\u0000-\u001f\u007f]|^\s|\s$/u.test(key) ? JSON.stringify(key) : key;
+}

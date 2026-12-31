@@ -276,6 +276,15 @@ try {
   expect(await page.locator(".query-tab.active").getAttribute("data-tab-id") !== queryId, "inspecting a table attached its structure to the generic query");
   await page.locator(`[data-tab-id='${queryId}'] .tab-select`).click();
   expect(await page.locator("#structureTab").isHidden() && await page.locator("#querySchema").isEnabled(), "generic query gained a structure tab or became table-bound");
+  await schema.click();
+  await page.locator("#queryTabs").evaluate(el => el.dispatchEvent(new Event("scroll")));
+  expect(await menu.isVisible(), "a delayed tab scroll dismissed the schema picker");
+  await page.locator("#querySchemaSearch").evaluate(el => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  });
+  expect(await menu.isVisible(), "confirming IME text selected a schema");
   await selectSchema("analytics");
   const fromTable = await execute("SELECT * FROM events;");
   expect(fromTable.database === "app_stage" && fromTable.connectionId === "conn-stage" && fromTable.schema === "analytics", "table editor schema switch changed fixed database");

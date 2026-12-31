@@ -23,6 +23,11 @@ function displayCells(text, limit) {
   return cells;
 }
 
+// Leave room for filter, sort and resize controls even when every value is short.
+function headerWidth(column) {
+  return displayCells(columnName(column), 110) * 7 + 66;
+}
+
 function columnDataType(column) {
   return typeof column === 'object' ? column?.dataType ?? column?.data_type ?? column?.type : undefined;
 }
@@ -236,15 +241,12 @@ export class ResultGrid {
     this.body.setAttribute('role', 'rowgroup');
     this.empty = element('div', 'db-grid-empty');
     this.empty.setAttribute('role', 'status');
-    const emptyIcon = element('div', 'db-grid-empty-icon');
-    emptyIcon.setAttribute('aria-hidden', 'true');
-    emptyIcon.innerHTML = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11M14 14h3"/></svg>';
     this.emptyTitle = element('strong', 'db-grid-empty-title');
     this.emptyDescription = element('p', 'db-grid-empty-description');
     this.emptyClear = element('button', 'db-grid-empty-clear', '清除全部筛选');
     this.emptyClear.type = 'button';
     this.emptyClear.addEventListener('click', () => this.clearAllFilters(), options);
-    this.empty.append(emptyIcon, this.emptyTitle, this.emptyDescription, this.emptyClear);
+    this.empty.append(this.emptyTitle, this.emptyDescription, this.emptyClear);
     this.canvas.append(this.header, this.body);
     this.viewport.append(this.canvas, this.empty);
     this.filterBar = element('div', 'db-grid-filter-bar');
@@ -325,7 +327,21 @@ export class ResultGrid {
       }
       this.viewport.focus();
     }, options);
-    this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
+    this.resizeObserver = new ResizeObserver(() => {
+      // On a narrowing pane, keep a visible active column in view. Respect
+      // manual scrolling if the user has already moved away from that cell.
+      const width = this.viewport.clientWidth;
+      const index = this.activeCell?.column;
+      if (index != null && width > SELECTOR_WIDTH && width < this.lastViewportWidth) {
+        const left = this.offsets[index] - this.viewport.scrollLeft;
+        const right = left + this.widths[index];
+        if (left >= SELECTOR_WIDTH && right <= this.lastViewportWidth + 1 && right > width) {
+          this.scrollColumnIntoView(index);
+        }
+      }
+      this.lastViewportWidth = width;
+      this.scheduleRender();
+    });
     this.resizeObserver.observe(this.container);
     this.setResult({ columns: [], rows: [] });
   }
@@ -355,14 +371,14 @@ export class ResultGrid {
     this.activeCell = null;
     this.selectionAnchor = null;
     if (!sameColumns) this.widths = columns.map((column, index) => {
-      let length = displayCells(columnName(column), 36) + 3;
+      let length = 0;
       // Sampling bounds startup work independently of the returned row count.
       for (let row = 0; row < Math.min(rows.length, 20); row++) {
         const value = rows[row]?.[index];
         const displayLength = typeof value === 'object' && value !== null ? 28 : displayCells(String(value ?? 'NULL'), 36);
         length = Math.max(length, displayLength);
       }
-      return Math.max(112, Math.min(300, length * 7 + 28));
+      return Math.min(300, Math.max(112, headerWidth(column), length * 7 + 28));
     });
     this.measureColumns();
     this.viewport.scrollTop = 0;
@@ -461,12 +477,7 @@ export class ResultGrid {
     }));
   }
 
-  /** Reveal a column without changing the data/column selection used by copy and export. */
-  revealColumn(index, { focus = true } = {}) {
-    if (this.destroyed || !Number.isInteger(index) || index < 0 || index >= this.columns.length || this.editorComposing) return false;
-    this.closeFilter(false);
-    this.closeCellMenu(false);
-    this.suspendCellEdit();
+  scrollColumnIntoView(index) {
     const left = this.offsets[index];
     const right = left + this.widths[index];
     const width = this.viewport.clientWidth || 800;
@@ -474,6 +485,15 @@ export class ResultGrid {
       this.viewport.scrollLeft = Math.max(0, left - SELECTOR_WIDTH);
     else if (right > this.viewport.scrollLeft + width)
       this.viewport.scrollLeft = Math.max(0, right - width);
+  }
+
+  /** Reveal a column without changing the data/column selection used by copy and export. */
+  revealColumn(index, { focus = true } = {}) {
+    if (this.destroyed || !Number.isInteger(index) || index < 0 || index >= this.columns.length || this.editorComposing) return false;
+    this.closeFilter(false);
+    this.closeCellMenu(false);
+    this.suspendCellEdit();
+    this.scrollColumnIntoView(index);
     if (this.visibleOrder.length) {
       // A cell left above/below the viewport should not pull a scrolled result back.
       const first = Math.floor(this.viewport.scrollTop / ROW_HEIGHT);
@@ -539,10 +559,10 @@ export class ResultGrid {
     const left = this.viewport.scrollLeft + SELECTOR_WIDTH;
     const right = this.viewport.scrollLeft + (this.viewport.clientWidth || 800);
     let start = 0;
-    while (start < this.columns.length && this.offsets[start] + this.widths[start] < left) start++;
+    while (start < this.columns.length && this.offsets[start] + this.widths[start] <= left) start++;
     let end = start;
     while (end < this.columns.length && this.offsets[end] < right) end++;
-    return { start: Math.max(0, start - COLUMN_OVERSCAN), end: Math.min(this.columns.length, end + COLUMN_OVERSCAN) };
+    return { firstVisible: start, start: Math.max(0, start - COLUMN_OVERSCAN), end: Math.min(this.columns.length, end + COLUMN_OVERSCAN) };
   }
 
   render() {
@@ -1227,7 +1247,7 @@ export class ResultGrid {
     const columns = this.columns;
     const rows = this.rows;
     const name = columnName(columns[column]);
-    const rect = header.getBoundingClientRect();
+    const sorted = this.sort?.column === column ? this.sort.direction : 0;
     const menu = element('div', 'db-grid-cell-menu');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', `${name} 列操作`);
@@ -1242,36 +1262,21 @@ export class ResultGrid {
       ['select', '选中整列', () => this.selectColumn(column)],
       ['copy-name', '复制列名', () => copy(name, `已复制列名 ${name}`)],
       ['copy-data', '复制列数据', () => copy(formatClipboardRows([name], this.visibleOrder.map(index => [rows[index][column]]), { includeHeaders: false }), `已复制 ${name} · ${this.visibleOrder.length} 行`)],
-      ['ascending', '升序排列', () => this.sortColumn(column, 1)],
-      ['descending', '降序排列', () => this.sortColumn(column, -1)],
+      ['ascending', sorted === 1 ? '恢复原始顺序' : '升序排列', () => this.sortColumn(column, 1)],
+      ['descending', sorted === -1 ? '恢复原始顺序' : '降序排列', () => this.sortColumn(column, -1)],
       ['filter', '筛选此列', () => this.openFilter(column, this.header.querySelector(`[data-filter-column="${column}"]`))],
     ];
     for (const [action, label, run] of items) {
       const button = element('button', 'db-grid-cell-menu-item', label);
       button.type = 'button'; button.dataset.columnAction = action; button.setAttribute('role', 'menuitem');
       button.addEventListener('click', () => {
-        this.closeCellMenu(false);
+        this.closeCellMenu(action === 'copy-name' || action === 'copy-data');
         if (this.rows === rows && this.columns === columns) run();
       });
       menu.append(button);
     }
-    menu.addEventListener('keydown', key => {
-      key.stopPropagation();
-      const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
-      const current = buttons.indexOf(document.activeElement);
-      if (key.key === 'Escape' || key.key === 'Tab') { key.preventDefault(); this.closeCellMenu(true); }
-      else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key.key)) {
-        key.preventDefault();
-        const next = key.key === 'Home' ? 0 : key.key === 'End' ? buttons.length - 1 : (current + (key.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-        buttons[next]?.focus();
-      }
-    });
-    document.body.append(menu);
-    this.cellMenu = menu;
     this.columnMenuTrigger = header.querySelector('[data-select-column]');
-    menu.style.left = `${Math.max(8, Math.min(event?.clientX ?? rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(event?.clientY ?? rect.bottom, window.innerHeight - menu.offsetHeight - 8))}px`;
-    menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    this.showCellMenu(menu, header, event);
   }
 
   openCellMenu(cell, event) {
@@ -1302,7 +1307,7 @@ export class ResultGrid {
       if (!enabled) button.setAttribute('aria-description', disabledReason);
       button.addEventListener('click', () => {
         const source = sourceCell();
-        this.closeCellMenu(false);
+        this.closeCellMenu(action === 'copy');
         if (source && Number(source.dataset.position) >= 0) callback(source);
       });
       menu.append(button);
@@ -1567,6 +1572,9 @@ export class ResultGrid {
         event.preventDefault();
         const column = Number(columnLabel.dataset.selectColumn);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? this.columns.length - 1 : Math.max(0, Math.min(this.columns.length - 1, column + (event.key === 'ArrowRight' ? 1 : -1)));
+        // Render the destination header before selectColumn transfers focus.
+        this.scrollColumnIntoView(next);
+        this.render();
         this.selectColumn(next, event);
       }
       return;
@@ -1624,7 +1632,7 @@ export class ResultGrid {
     if (!keys.includes(event.key)) return;
     event.preventDefault();
     const entering = !this.activeCell;
-    const position = this.activeCell ? { ...this.activeCell } : { position: Math.floor(this.viewport.scrollTop / ROW_HEIGHT), column: this.columnRange().start };
+    const position = this.activeCell ? { ...this.activeCell } : { position: Math.floor(this.viewport.scrollTop / ROW_HEIGHT), column: this.columnRange().firstVisible };
     const page = Math.max(1, Math.floor((this.viewport.clientHeight - HEADER_HEIGHT) / ROW_HEIGHT));
     if (!entering && event.key === 'ArrowUp') position.position--;
     if (!entering && event.key === 'ArrowDown') position.position++;
@@ -1720,10 +1728,7 @@ export class ResultGrid {
       const height = this.viewport.clientHeight - HEADER_HEIGHT;
       if (top < this.viewport.scrollTop) this.viewport.scrollTop = top;
       else if (bottom > this.viewport.scrollTop + height) this.viewport.scrollTop = bottom - height;
-      const left = this.offsets[column];
-      const right = left + this.widths[column];
-      if (left < this.viewport.scrollLeft + SELECTOR_WIDTH) this.viewport.scrollLeft = left - SELECTOR_WIDTH;
-      else if (right > this.viewport.scrollLeft + this.viewport.clientWidth) this.viewport.scrollLeft = right - this.viewport.clientWidth;
+      this.scrollColumnIntoView(column);
       this.render();
     }
     const cell = this.body.querySelector(`[data-position="${position}"][data-column-index="${column}"]`);
@@ -1801,10 +1806,11 @@ export class ResultGrid {
   updateEmptyState() {
     this.empty.hidden = this.visibleOrder.length > 0;
     const filtered = this.filters.length > 0 || Boolean(this.textFilter.trim());
-    this.emptyTitle.textContent = filtered ? '没有符合条件的记录' : this.columns.length ? '查询完成，暂无记录' : '结果会显示在这里';
+    this.emptyTitle.textContent = filtered ? '没有符合条件的记录' : this.columns.length ? '查询完成，暂无记录' : '暂无结果';
     this.emptyDescription.textContent = filtered
-      ? `当前在 ${this.rows.length.toLocaleString()} 行已加载数据中筛选。试试其他关键词，或清除筛选重新查看。`
-      : this.columns.length ? '数据库返回了列信息，但没有返回数据。可以调整查询条件后重试。' : '执行 SQL 查询，或在对象列表中打开一张表。';
+      ? `仅筛选已加载的 ${this.rows.length.toLocaleString()} 行`
+      : this.columns.length ? '' : '执行查询或打开表';
+    this.emptyDescription.hidden = !this.emptyDescription.textContent;
     this.emptyClear.hidden = !filtered;
   }
 
@@ -2002,11 +2008,11 @@ export class ResultGrid {
   }
 
   fitColumn(index) {
-    let length = columnName(this.columns[index]).length + 5;
+    let length = 0;
     for (const rowIndex of this.visibleOrder.slice(0, 200)) {
       length = Math.max(length, displayCells(formatCellValue(this.rows[rowIndex]?.[index]), 110));
     }
-    this.setColumnWidth(index, length * 7 + 28);
+    this.setColumnWidth(index, Math.max(headerWidth(this.columns[index]), length * 7 + 28));
     this.header.querySelector(`[data-resize-column="${index}"]`)?.focus({ preventScroll: true });
     this.announce(`已自动调整 ${columnName(this.columns[index])} 列宽`);
   }

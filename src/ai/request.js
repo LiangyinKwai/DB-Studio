@@ -22,14 +22,14 @@ export function requestSuggestion({ ai, input, objects = [], identifiers, privac
       <span class="kb-footnote">仅获取建议，模型没有数据库访问权限</span>
       <div class="kb-row">
         <button type="button" class="secondary-btn" data-close>取消</button>
-        <button type="button" class="primary-btn" data-send disabled><i data-kb-icon="Sparkles"></i>发送并获取建议</button>
+        <button type="button" class="primary-btn" data-send disabled><i data-kb-icon="Send"></i>发送并获取建议</button>
       </div>`,
   });
   const content = find('[data-content]'), feedback = find('[data-status]'), send = find('[data-send]');
   const configure = find('[data-configure]'), details = find('details'), payloadView = find('pre');
   const name = find('[data-name]'), url = find('[data-url]');
   find('[data-privacy]').textContent = privacy;
-  let read, groups, settings, pending, result = null;
+  let read, groups, settings, pending, settingsError = '', result = null;
   if (mapping) {
     const searchable = Math.max(input.sources.length, input.targets.length) > 8;
     const sources = selectableGroup('文件列', input.sources, searchable);
@@ -64,7 +64,7 @@ export function requestSuggestion({ ai, input, objects = [], identifiers, privac
     if (!problem && settings && !settings.config.enabled) problem = '请先在模型设置中启用 AI 建议';
     if (!problem && settings?.keyMode === 'session' && !settings.hasKey) problem = '会话密钥已清除，请重新填写或选择无密钥服务';
     send.disabled = Boolean(problem || !settings || pending);
-    status(feedback, problem, problem ? 'warning' : '');
+    status(feedback, problem || settingsError, problem ? 'warning' : settingsError ? 'error' : '');
     if (issue?.side) {
       feedback.append(button('定位字段', 'LocateFixed', () => groups[issue.side].locate(issue.id)));
     }
@@ -72,6 +72,7 @@ export function requestSuggestion({ ai, input, objects = [], identifiers, privac
   }
   content.addEventListener('input', refresh);
   function renderModel(data) {
+    settingsError = '';
     settings = data;
     const { config } = settings;
     const target = modelTarget(config.endpoint);
@@ -123,6 +124,12 @@ export function requestSuggestion({ ai, input, objects = [], identifiers, privac
   configure.disabled = true;
   ai({ kind: 'settings' }).then(data => {
     if (dialog.open) renderModel(data);
-  }).catch(error => status(feedback, message(error), 'error')).finally(() => { configure.disabled = false; });
+  }).catch(error => {
+    if (!dialog.open) return;
+    name.textContent = '未能读取模型设置';
+    url.textContent = '打开模型设置可重试';
+    settingsError = message(error);
+    refresh();
+  }).finally(() => { configure.disabled = false; });
   return closed;
 }

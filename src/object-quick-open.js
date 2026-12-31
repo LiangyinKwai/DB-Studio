@@ -1,5 +1,6 @@
+import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
 import { redisKeyTypePresentation } from './redis-key-icons.js';
-import { redisPageKeyType } from './redis-key-metadata.js';
+import { redisPageKeyType, redisKeyLabel } from './redis-key-metadata.js';
 
 const normalize = (value) => String(value ?? "").normalize("NFKC").toLocaleLowerCase();
 const kindLabels = { table: "表", partitioned_table: "分区表", foreign_table: "外部表", view: "视图", materialized_view: "物化视图", sequence: "序列", function: "函数", procedure: "存储过程", event: "定时事件", "redis-key": "Redis key" };
@@ -48,37 +49,56 @@ export function parseObjectQuery(query = "") {
   }).filter(({ value }) => value.length);
 }
 
+function matchColumns(columns, value, matches) {
+  let found = false;
+  for (const column of columns || []) {
+    const name = typeof column === "string" ? column : column?.name;
+    if (name && normalize(name).includes(value)) {
+      matches.add(name);
+      found = true;
+    }
+  }
+  return found;
+}
+
 /** Search is local and results are capped even when the caller requests an unsafe limit. */
 export function searchQuickOpenEntries(entries, query = "", { limit = 80 } = {}) {
   const terms = parseObjectQuery(query);
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(120, Math.floor(limit))) : 80;
+  // Opening the dialog shouldn't read every column in every loaded table.
+  if (!terms.length) return {
+    matches: entries.slice(0, safeLimit).map((entry, index) => ({ entry, matchedColumns: [], score: 0, index })),
+    total: entries.length, truncated: entries.length > safeLimit,
+  };
   const matches = [];
   for (const [index, entry] of entries.entries()) {
-    const columns = (entry.columns || []).map((column) => typeof column === "string" ? column : column.name).filter(Boolean);
     const name = normalize(entry.name);
-    const fields = { db: normalize(entry.database), schema: normalize(entry.schema), conn: normalize(entry.connectionName), type: normalize(`${entry.kind} ${kindLabels[entry.kind] || ""} ${entry.type || ""}`), col: normalize(columns.join("\n")) };
+    const fields = { db: normalize(entry.database), schema: normalize(entry.schema), conn: normalize(entry.connectionName), type: normalize(`${entry.kind} ${kindLabels[entry.kind] || ""} ${entry.type || ""}`) };
     const path = normalize([entry.database, entry.schema !== entry.database ? entry.schema : "", entry.name].filter((value) => value !== "" && value != null).join("."));
     let score = 0;
     let matched = true;
     const matchedColumns = new Set();
     for (const { field, value } of terms) {
-      const columnMatches = columns.filter((column) => normalize(column).includes(value));
-      if (field) {
-        const haystack = field === "db" && entry.driver === "redis" ? `${fields.db} db${fields.db}` : fields[field];
-        if (!haystack.includes(value)) { matched = false; break; }
+      if (field === "col") {
+        if (!matchColumns(entry.columns, value, matchedColumns)) { matched = false; break; }
         score += 10;
-        if (field === "col") columnMatches.forEach((column) => matchedColumns.add(column));
+      } else if (field) {
+        const redisDatabase = field === "db" && entry.driver === "redis";
+        // DB 1 must never also match DB 10 when jumping between logical stores.
+        const match = redisDatabase ? fields.db === value.replace(/^db\s*/u, "") : fields[field].includes(value);
+        if (!match) { matched = false; break; }
+        score += 10;
       } else if (name === value) score += 100;
       else if (name.startsWith(value)) score += 80;
       else if (name.includes(value)) score += 60;
       else if (path.includes(value)) score += 40;
-      else if (columnMatches.length) { score += 25; columnMatches.forEach((column) => matchedColumns.add(column)); }
+      else if (matchColumns(entry.columns, value, matchedColumns)) score += 25;
       else if ([fields.conn, fields.type, fields.db, fields.schema].some((text) => text.includes(value))) score += 10;
       else { matched = false; break; }
     }
     if (matched) matches.push({ entry, matchedColumns: [...matchedColumns], score, index });
   }
   matches.sort((a, b) => b.score - a.score || a.index - b.index);
-  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(120, Math.floor(limit))) : 80;
   return { matches: matches.slice(0, safeLimit), total: matches.length, truncated: matches.length > safeLimit };
 }
 
@@ -90,18 +110,18 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
   const dialog = document.createElement("dialog");
   dialog.className = "object-quick-open";
   dialog.setAttribute("aria-labelledby", `${prefix}-title`);
-  dialog.innerHTML = `<div class="object-quick-open-heading"><h2 id="${prefix}-title">快速打开对象</h2><span>搜索已加载的表、字段和 Redis key</span></div>
-    <div class="object-quick-open-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="text" role="combobox" aria-label="搜索对象" aria-autocomplete="list" aria-controls="${prefix}-list" aria-expanded="false" placeholder="对象名、字段名，或 db:库名 schema:名称…" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="object-quick-open-close" title="关闭（Esc）" aria-label="关闭对象搜索"><kbd>Esc</kbd></button></div>
-    <div class="object-quick-open-scope">仅搜索已加载目录；展开左侧数据库可加载更多对象。</div>
+  dialog.innerHTML = `<div class="object-quick-open-heading"><h2 id="${prefix}-title">快速打开对象</h2><span>仅搜索已加载的对象</span></div>
+    <div class="object-quick-open-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="text" role="combobox" aria-label="搜索对象" aria-autocomplete="list" aria-controls="${prefix}-list" aria-expanded="false" placeholder="搜索名称或字段，支持 db:库名、schema:名称…" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="object-quick-open-close" title="关闭（Esc）" aria-label="关闭对象搜索"><kbd>Esc</kbd></button></div>
     <div class="object-quick-open-results" id="${prefix}-list" role="listbox" aria-label="匹配对象"></div>
-    <div class="object-quick-open-empty" hidden><strong>没有匹配的对象</strong><span>试试更短的关键词，或先在左侧展开数据库。</span></div>
-    <div class="object-quick-open-footer"><span><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Shift ↵</kbd> 结构</span><span class="object-quick-open-count" role="status" aria-live="polite" aria-atomic="true"></span></div>`;
+    <div class="object-quick-open-empty" hidden><strong>没有匹配的对象</strong><span>调整关键词或在左侧展开其他数据库。</span></div>
+    <div class="object-quick-open-footer"><span><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <span class="object-quick-open-structure"><kbd>Shift ↵</kbd> 结构</span></span><span class="object-quick-open-count" role="status" aria-live="polite" aria-atomic="true"></span></div>`;
   document.body.append(dialog);
   const input = dialog.querySelector("input");
   const results = dialog.querySelector(".object-quick-open-results");
   const empty = dialog.querySelector(".object-quick-open-empty");
   const count = dialog.querySelector(".object-quick-open-count");
-  let entries = [], visible = [], selected = -1, previousFocus = null, composing = false;
+  const structureShortcut = dialog.querySelector(".object-quick-open-structure");
+  let entries = [], visible = [], selected = -1, previousFocus = null;
   const restoreFocus = () => {
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
@@ -116,10 +136,9 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
   };
   const select = (index, scroll = true) => {
     selected = index;
-    results.querySelectorAll("[role='option']").forEach((option) => option.setAttribute("aria-selected", String(Number(option.dataset.index) === index)));
-    const option = results.querySelector(`[data-index="${index}"]`);
-    if (option) { input.setAttribute("aria-activedescendant", option.id); if (scroll) option.scrollIntoView({ block: "nearest" }); }
-    else input.removeAttribute("aria-activedescendant");
+    const entry = visible[index]?.entry;
+    structureShortcut.hidden = !entry || entry.driver === "redis" || !dataKinds.has(entry.kind);
+    selectPaletteOption(input, results.children[index], scroll);
   };
   const run = (index, structure = false) => {
     const entry = visible[index]?.entry;
@@ -140,6 +159,7 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
       option.dataset.index = String(index);
       option.tabIndex = -1;
       option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", "false");
       const kind = document.createElement("span");
       kind.className = "object-quick-open-kind";
       if (entry.kind === 'redis-key') {
@@ -149,7 +169,7 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
       const copy = document.createElement("span");
       copy.className = "object-quick-open-copy";
       const title = document.createElement("strong");
-      title.textContent = entry.object?.signature || entry.name;
+      title.textContent = entry.kind === 'redis-key' ? redisKeyLabel(entry.name) : entry.object?.signature || entry.name;
       title.title = title.textContent;
       const path = document.createElement("span");
       path.className = "object-quick-open-path";
@@ -169,6 +189,10 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
       results.append(option);
     }
     empty.hidden = visible.length > 0;
+    if (!visible.length) {
+      empty.querySelector('strong').textContent = entries.length ? '没有匹配的对象' : '尚未加载对象';
+      empty.querySelector('span').textContent = entries.length ? '调整关键词或在左侧展开其他数据库。' : '在左侧展开数据库或 Redis 逻辑库，即可搜索其中的对象。';
+    }
     results.hidden = visible.length === 0;
     count.textContent = search.truncated ? `显示 ${visible.length} / ${search.total} 项，请缩小范围` : `${search.total} 个对象`;
     select(visible.length ? 0 : -1, false);
@@ -185,19 +209,11 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
       input.focus({ preventScroll: true });
     } catch (error) { onError(error); }
   };
-  input.addEventListener("compositionstart", () => { composing = true; });
-  input.addEventListener("compositionend", () => { composing = false; render(); });
-  input.addEventListener("input", () => { if (!composing) render(); });
-  input.addEventListener("keydown", (event) => {
-    if (composing || event.isComposing || event.keyCode === 229) { if (event.key === "Escape") event.preventDefault(); return; }
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); run(selected, event.shiftKey); return; }
-    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
-    event.preventDefault(); event.stopPropagation();
-    if (visible.length) select((selected + (event.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length);
+  bindPaletteInput({
+    input, dialog, render, items: () => visible, selected: () => selected,
+    select, confirm: run, close,
   });
   dialog.querySelector(".object-quick-open-close").addEventListener("click", close);
-  dialog.addEventListener("cancel", (event) => { event.preventDefault(); if (!composing) close(); });
   dialog.addEventListener("close", () => { if (!dialog.open) restoreFocus(); });
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;

@@ -51,11 +51,15 @@ export function sqliteStructurePlan(details, rows, keys, { create = false, table
   const oldNames = new Set(originals.map(column => fold(column.name)));
   const names = new Set();
   for (const row of kept) {
-    quote(row.name);
-    const key = fold(row.name);
-    if (names.has(key)) throw new Error(`字段名重复：${row.name}`);
-    if (key !== fold(row.original?.name || '') && oldNames.has(key)) throw new Error(`字段名 ${row.name} 已存在，请分步修改`);
-    names.add(key);
+    try {
+      quote(row.name);
+      const key = fold(row.name);
+      if (names.has(key)) throw new Error(`字段名重复：${row.name}`);
+      if (key !== fold(row.original?.name || '') && oldNames.has(key)) throw new Error(`字段名 ${row.name} 已存在，请分步修改`);
+      names.add(key);
+    } catch (error) {
+      throw Object.assign(error, { column: row, field: 'name' });
+    }
   }
   if (!create && keys?.constraints?.some(structureKeyChanged)) throw new Error('SQLite 修改已有约束需要重建表，请使用 SQL 编辑器');
   const dependent = keys?.indexes?.find(index => !index.removed && index.columns.some(column => column.removed));

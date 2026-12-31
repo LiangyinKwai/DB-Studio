@@ -33,7 +33,7 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
   const local = find('[data-local]'), suggest = find('[data-suggest]'), undo = find('[data-undo]');
   const offers = find('.kb-offers'), bulk = find('[data-bulk]'), info = find('[data-info]');
   const lines = find('[data-lines]'), pager = find('.kb-pages'), search = find('[data-search]');
-  suggest.prepend(icon('Sparkles')); undo.prepend(icon('Undo2'));
+  suggest.prepend(icon('ArrowRightLeft')); undo.prepend(icon('Undo2'));
   suggest.hidden = !ai;
   local.hidden = !smart;
   search.hidden = profiles.length <= 8;

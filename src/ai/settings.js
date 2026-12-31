@@ -44,8 +44,8 @@ export function openAiSettings(ai) {
               <button type="button" data-preset="custom">自定义</button>
             </div>
           </div>
-          <input id="ai-endpoint" type="url" required spellcheck="false" placeholder="https://example.com/v1" maxlength="2048">
-          <small data-service></small>
+          <input id="ai-endpoint" type="url" required spellcheck="false" placeholder="https://example.com/v1" maxlength="2048" aria-describedby="ai-service">
+          <small id="ai-service" data-service></small>
         </div>
         <div class="ai-field-pair">
           <div class="ai-field ai-model-picker">
@@ -67,9 +67,10 @@ export function openAiSettings(ai) {
         </div>
       </fieldset>
     </form>
-    <div class="kb-note"><i data-kb-icon="ShieldCheck" data-size="17"></i><span>Chat Completions 兼容接口。测试仅发送固定短消息，保存时不联网。</span></div>
-    <div class="kb-status" data-status role="status" aria-live="polite"></div>`,
-    actions: `<button type="button" class="secondary-btn" data-test disabled>测试连接</button>
+    <div class="kb-note"><i data-kb-icon="ShieldCheck" data-size="17"></i><span>使用 Chat Completions 接口。测试只发送固定短消息，保存时不联网。</span></div>`,
+    actions: `<div class="kb-status" data-status role="status" aria-live="polite"></div>
+      <button type="button" class="secondary-btn" data-retry hidden>重新读取设置</button>
+      <button type="button" class="secondary-btn" data-test disabled>测试连接</button>
       <span class="kb-spacer"></span>
       <button type="button" class="secondary-btn" data-close>取消</button>
       <button type="button" class="primary-btn" data-save disabled>保存设置</button>`,
@@ -80,7 +81,8 @@ export function openAiSettings(ai) {
   const test = find('[data-test]'), save = find('[data-save]'), clear = find('[data-clear]');
   let settings, result = null, pending = null, remove = false, custom = '';
   const installed = find('[data-installed]'), refresh = find('[data-refresh]'), choose = find('[data-choose-model]');
-  let keyEndpoint = '', stopping = false, dockerModel = '', otherModel = '';
+  let keyEndpoint = '', stopping = false;
+  const draftModels = new Map();
   const trimmed = () => endpoint.value.trim().replace(/\/+$/, '');
   function showInfo() {
     const addr = trimmed(), target = modelTarget(addr);
@@ -89,9 +91,11 @@ export function openAiSettings(ai) {
     keyEndpoint = addr;
     const preset = Object.keys(presets).find(id => presets[id] === addr) || 'custom';
     if (preset === 'custom') custom = addr;
+    draftModels.set(preset, model.value);
     dialog.querySelectorAll('[data-preset]').forEach(node => node.setAttribute('aria-pressed', String(node.dataset.preset === preset)));
     const note = find('[data-service]');
     note.dataset.tone = target.error ? 'error' : '';
+    endpoint.setAttribute('aria-invalid', String(Boolean(target.error)));
     note.textContent = target.error || (target.docker ? 'Docker Desktop · 通过本机套接字连接，无需密钥或开放端口' : `${target.local ? '本机' : '远程'} · POST ${target.url}`);
     refresh.hidden = !target.docker;
     choose.hidden = !target.modelsUrl;
@@ -99,14 +103,18 @@ export function openAiSettings(ai) {
     const useList = target.docker && installed.options.length > 1;
     installed.hidden = !useList;
     model.hidden = Boolean(useList);
-    if (useList && !Array.from(installed.options).some(item => item.value === model.value)) model.value = '';
     refresh.textContent = useList ? '刷新列表' : '读取已安装模型';
-    if (target.docker) dockerModel = model.value;
-    else otherModel = model.value;
     find('[data-credentials]').hidden = target.docker && !settings.hasKey;
     if (target.docker) key.value = '';
     key.disabled = Boolean(target.docker);
-    if (installed.value !== model.value) installed.value = model.value;
+    if (useList) {
+      // A refresh must not erase a saved model or a draft typed while
+      // Docker was responding. Keep it visible until the user replaces it.
+      if (model.value && !Array.from(installed.options).some(item => item.value === model.value)) {
+        installed.add(new Option(`${model.value}（未在本机找到）`, model.value));
+      }
+      if (installed.value !== model.value) installed.value = model.value;
+    }
     const kept = settings.hasKey && !remove && !key.value;
     clear.hidden = !settings.hasKey || Boolean(key.value);
     clear.textContent = remove ? '保留原密钥' : '移除原密钥';
@@ -158,7 +166,7 @@ export function openAiSettings(ai) {
   refresh.addEventListener('click', readDocker);
   dialog.querySelectorAll('[data-preset]').forEach(node => node.addEventListener('click', () => {
     endpoint.value = presets[node.dataset.preset] || custom;
-    model.value = node.dataset.preset === 'docker' ? dockerModel : otherModel;
+    model.value = draftModels.get(node.dataset.preset) || '';
     showInfo();
     if (node.dataset.preset === 'docker') { void readDocker(); return; }
     endpoint.focus(); endpoint.select();
@@ -219,20 +227,34 @@ export function openAiSettings(ai) {
   const closed = new Promise(resolve => dialog.addEventListener('close', () => {
     key.value = ''; stop(); resolve(result);
   }, { once: true }));
-  status(feedback, '正在读取本机设置…', 'pending');
+  const retry = find('[data-retry]');
+  async function loadSettings() {
+    retry.disabled = true;
+    status(feedback, '正在读取本机设置…', 'pending');
+    try {
+      const data = await ai({ kind: 'settings' });
+      if (!dialog.open) return;
+      settings = data;
+      const { config } = settings;
+      enabled.checked = config.enabled;
+      endpoint.value = config.endpoint;
+      model.value = config.model;
+      timeout.value = String(config.timeoutSecs);
+      test.hidden = false;
+      retry.hidden = true;
+      fieldset.disabled = save.disabled = test.disabled = false;
+      showInfo();
+      (config.enabled ? model : enabled).focus();
+    } catch (error) {
+      if (!dialog.open) return;
+      status(feedback, message(error), 'error');
+      test.hidden = true;
+      retry.hidden = retry.disabled = false;
+      retry.focus();
+    }
+  }
+  retry.addEventListener('click', loadSettings);
   show();
-  ai({ kind: 'settings' }).then(data => {
-    if (!dialog.open) return;
-    settings = data;
-    const { config } = settings;
-    enabled.checked = config.enabled;
-    endpoint.value = config.endpoint;
-    model.value = config.model;
-    timeout.value = String(config.timeoutSecs);
-    fieldset.disabled = save.disabled = test.disabled = false;
-    showInfo();
-    if (!config.enabled) enabled.focus();
-    else model.focus();
-  }).catch(error => status(feedback, message(error), 'error'));
+  void loadSettings();
   return closed;
 }

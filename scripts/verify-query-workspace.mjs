@@ -48,6 +48,12 @@ try {
   await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), { key: libraryKey, value: legacyFavorites });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: "networkidle" });
+  const picker = page.waitForEvent("filechooser", { timeout: 5000 });
+  await page.keyboard.press("Meta+o");
+  await (await picker).setFiles([]);
+  assert.equal(await page.locator(".query-tab").count(), 0, "cancelling open must leave the start page intact");
+  await page.keyboard.press("Meta+Shift+k");
+  assert.ok(await page.locator("#connectionSearch").evaluate(input => input === document.activeElement));
   assert.deepEqual(await page.locator('#themeMenu [data-theme-option]').evaluateAll(options => options.map(option => option.dataset.themeOption)), ["light", "dark", "system"]);
   await expectTheme("light", "system");
   await page.emulateMedia({ colorScheme: "dark" });

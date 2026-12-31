@@ -3,6 +3,14 @@ import { MySQL, MariaSQL, PostgreSQL, SQLite } from '@codemirror/lang-sql';
 const names = { postgres: 'PostgreSQL', redis: 'Redis', mysql: 'MySQL', mariadb: 'MariaDB', sqlite: 'SQLite' };
 export const driverName = profile => names[profile?.provider || profile?.driver] || names.postgres;
 export const isMysqlProtocol = driver => driver === 'mysql' || driver === 'mariadb';
+const ports = { postgres: 5432, mysql: 3306, mariadb: 3306, redis: 6379 };
+export const defaultPort = driver => ports[driver] ?? null;
+
+// Redrawing TLS or certificate fields must never reset a saved endpoint.
+export function portOnDriverChange(current, next, value) {
+  if (value && Number(value) !== defaultPort(current)) return value;
+  return String(defaultPort(next) ?? '');
+}
 export const flatCatalog = driver => driver === 'sqlite' || isMysqlProtocol(driver);
 
 // Keep the persisted provider also for editing. The MySQL family shares

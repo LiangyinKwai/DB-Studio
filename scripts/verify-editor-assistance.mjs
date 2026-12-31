@@ -60,6 +60,26 @@ try {
     // CodeMirror deliberately ignores acceptance keys just after opening.
     await page.waitForTimeout(100);
   }
+  // A whitespace selection must not silently execute the whole script.
+  await editor.fill("  SELECT 1;");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+Home");
+  await page.keyboard.press("Shift+ArrowRight");
+  const beforeWhitespace = fixture.callsFor("execute_query").length;
+  await page.locator("#runQuery").click();
+  await page.locator("#toast").filter({ hasText: "选区内没有 SQL" }).waitFor();
+  expect(fixture.callsFor("execute_query").length === beforeWhitespace, "empty selection executed a query");
+  await editor.fill("select 1; select 2;");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+Home");
+  for (let i = 0; i < "select 1;".length; i++) await page.keyboard.press("Shift+ArrowRight");
+  await page.locator("#formatQuery").click();
+  await page.locator("#formatQuery[aria-busy=false]").waitFor();
+  expect(await page.locator("#runLabel").innerText() === "执行选中", "formatting lost the execution range");
+  await page.locator("#runQuery").click();
+  await page.locator("#resultGrid [data-grid-cell]").first().waitFor();
+  const sent = fixture.callsFor("execute_query").at(-1)?.args?.request?.sql;
+  expect(/^SELECT\s+1;?$/.test(sent), "Run Selected included a second statement");
   await suggest("PA");
   await page.keyboard.press("Meta+A");
   await page.keyboard.press("Backspace");

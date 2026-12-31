@@ -20,7 +20,7 @@ const bundle = await build({ stdin: { contents: `
     confirmDiscard: async () => true, onClose() {}, onApply: async plan => { window.appliedPlan = plan; return false; } });
   window.harnessReady = true;
 `, resolveDir: root, loader: 'js' }, bundle: true, format: 'esm', platform: 'browser', write: false });
-const html = `<!doctype html><html><head><meta charset="utf-8">${['styles', 'themes', 'workspace', 'app-select', 'selection', 'scrollbars'].map(name => `<link rel="stylesheet" href="/src/${name}.css">`).join('')}</head><body data-theme="dark"><script type="module" src="/harness.js"></script></body></html>`;
+const html = `<!doctype html><html><head><meta charset="utf-8">${['styles', 'themes', 'workspace', 'structure', 'app-select', 'scrollbars', 'selection', 'dialogs'].map(name => `<link rel="stylesheet" href="/src/${name}.css">`).join('')}</head><body data-theme="dark"><script type="module" src="/harness.js"></script></body></html>`;
 const server = createServer((req, res) => {
   if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
   if (req.url === '/harness.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundle.outputFiles[0].text); return; }
@@ -45,7 +45,20 @@ try {
         await field(index, 'name').fill(name); await field(index, 'dataType').fill(type); await field(index, 'comment').click(); return index;
       };
       await dialog.getByLabel('表名', { exact: true }).fill('inline_layout_test');
+      await field(0, 'dataType').focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Escape');
+      assert.ok(await dialog.isVisible(), 'Esc in the open type picker must preserve the draft');
+      assert.ok(await dialog.locator('.column-type-menu').isHidden());
       const label = await add('label', 'varchar(128)');
+      await field(label, 'name').fill('id');
+      assert.equal(await field(label, 'name').getAttribute('aria-invalid'), 'true');
+      await dialog.getByRole('tab', { name: '索引', exact: true }).click();
+      await dialog.getByRole('button', { name: '定位字段', exact: true }).click();
+      assert.ok(await field(label, 'name').evaluate(input => input === document.activeElement));
+      await field(label, 'name').fill('label');
+      assert.equal(await field(label, 'name').getAttribute('aria-invalid'), null);
+      assert.ok(await dialog.getByRole('button', { name: '定位字段', exact: true }).isHidden());
       await chooseAppSelect(rows.nth(label).locator('[data-default-mode]'), 'text'); await field(label, 'defaultValue').fill('未命名');
       const amount = await add('amount', driver === 'mysql' ? 'decimal(18,4)' : 'numeric(18,4)');
       await chooseAppSelect(rows.nth(amount).locator('[data-default-mode]'), 'expression');
@@ -77,7 +90,7 @@ try {
         }
       }
       const overflow = await dialog.locator('.structure-editor-scroll').evaluate(node => node.scrollWidth - node.clientWidth);
-      assert.ok(overflow <= (viewport.width === 1240 ? 2 : 200), `unexpected horizontal overflow: ${overflow}px`);
+      assert.ok(overflow <= 2, `unexpected horizontal overflow: ${overflow}px`);
       const headers = await dialog.locator('thead th:nth-child(4), thead th:nth-child(5), thead th:nth-child(6)').evaluateAll(nodes => nodes.map(node => ({ height: node.getBoundingClientRect().height, whiteSpace: getComputedStyle(node).whiteSpace })));
       assert.ok(headers.every(header => header.height <= 38 && header.whiteSpace === 'nowrap'), 'constraint headers stay on one line');
       await dialog.locator('.structure-editor-scroll').evaluate(node => { node.scrollLeft = 0; });

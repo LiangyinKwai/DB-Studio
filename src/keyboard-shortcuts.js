@@ -27,7 +27,7 @@ export function initKeyboardNavigation(root = document) {
       if (!control.closest('[aria-hidden="true"]')) control.tabIndex = 0;
     }
   };
-  for (const toolbar of root.querySelectorAll("#queryToolbar, #tableToolbar")) include(toolbar);
+  for (const toolbar of root.querySelectorAll("#queryToolbar, #tableToolbar, #workspaceStart, .app-header")) include(toolbar);
   // Dialog actions are also inserted after opening, e.g. a paged field list.
   root.addEventListener("keydown", event => {
     if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.defaultPrevented) return;

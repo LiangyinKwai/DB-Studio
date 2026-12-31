@@ -62,6 +62,9 @@ let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 let bridge = Bridge()
 let config = WKWebViewConfiguration()
+// This headless test has no window. WebKit may suspend inactive pages,
+// including the worker handshake and its fallback timer.
+if #available(macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
 config.websiteDataStore = .nonPersistent()
 config.setURLSchemeHandler(bridge, forURLScheme: "tauri")
 config.userContentController.add(bridge, name: "report")

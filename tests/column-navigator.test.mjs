@@ -135,3 +135,15 @@ test('invalid indices, destroyed grids and IME composition cannot move the grid'
   assert.equal(grid.suspended, undefined);
   assert.equal(grid.viewport.scrollLeft, 0);
 });
+
+test('explicit column numbers and exact ordinals outrank incidental type and name digits', () => {
+  const fields = [
+    { index: 0, name: 'field_12', type: 'varchar(12)' },
+    { index: 11, name: 'quantity', type: 'integer' },
+    { index: 119, name: 'total', type: 'numeric' },
+  ];
+  assert.deepEqual(filterColumnNavigationItems(fields, '１２').map(item => item.index), [11, 0, 119]);
+  assert.deepEqual(filterColumnNavigationItems(fields, '＃１２').map(item => item.index), [11]);
+  assert.deepEqual(filterColumnNavigationItems(fields, '#0'), []);
+  assert.deepEqual(fields.map(item => item.index), [0, 11, 119]);
+});

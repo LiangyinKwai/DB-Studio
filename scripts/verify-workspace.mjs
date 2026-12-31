@@ -88,6 +88,22 @@ const inspectCell = async (cell) => {
   await waitFor(() => page.locator("#cellModal").isVisible(), "cell details dialog");
 };
 
+await check("launcher opens the selected driver without connecting", async () => {
+  expect(await page.locator("#objectsPane").isHidden(), "empty object pane is visible before selecting a connection");
+  const connections = calls("connect_connection").length;
+  for (const [driver, port] of Object.entries({ postgres: "5432", redis: "6379", mysql: "3306", mariadb: "3306", sqlite: null })) {
+    await page.locator(`#startDrivers [data-driver="${driver}"]`).click();
+    try {
+      expect(await page.locator("#connectionDriver").inputValue() === driver, `wrong driver for ${driver}`);
+      if (port) expect(await page.locator("#connectionPort").inputValue() === port, `wrong port for ${driver}`);
+      else expect(await page.locator("#sqliteFile").isVisible(), "SQLite file field is hidden");
+    } finally {
+      await page.locator("#cancelConnection").click();
+    }
+  }
+  expect(calls("connect_connection").length === connections, "launcher connected before saving a profile");
+});
+
 await check("connection and object browser icons follow the database driver", async () => {
   const postgresIcon = await page.locator("#connectionList [data-connection-id='conn-dev'] .connection-driver-icon").innerHTML();
   const redisIcon = await page.locator("#connectionList [data-connection-id='redis-local'] .connection-driver-icon").innerHTML();
@@ -137,7 +153,7 @@ await check("Redis DB context menu replaces the browser default menu", async () 
   expect(await page.locator("#redisConsoleInput").evaluate((node) => getComputedStyle(node).minHeight).then((value) => Number.parseFloat(value) >= 100), "Redis console input is too short by default");
   expect(await page.locator(".redis-command-editor-shell").evaluate((node) => getComputedStyle(node).resize) === "vertical", "Redis console input is not resizable");
   expect(await page.locator("#redisConsoleInput .cm-placeholder").isVisible(), "Redis console was not empty on open");
-  expect((await page.locator("#redisConsoleOutput").innerText()).includes("从一条命令开始"), "Redis console did not show its command prompt hint");
+  expect((await page.locator("#redisConsoleOutput").innerText()).includes("暂无执行记录"), "Redis console did not show its command prompt hint");
   expect(await page.locator("#redisConsoleInput").evaluate((node) => document.activeElement === node), "Redis console did not focus its command input");
   expect(await page.locator("#beginTransaction").isHidden(), "Redis query toolbar still exposes begin transaction");
   expect(await page.locator("#commitTransaction").isHidden() && await page.locator("#rollbackTransaction").isHidden(), "Redis query toolbar still exposes transaction controls");
@@ -490,7 +506,9 @@ await check("delayed query from another tab does not pollute the active tab", as
   await waitFor(() => viewport.evaluate((node) => node.scrollTop > 0 && node.scrollLeft > 0), "grid scroll");
   const before = await viewport.evaluate((node) => ({ top: node.scrollTop, left: node.scrollLeft }));
   const selected = page.locator("#resultGrid [data-select-row='999']");
-  if (await selected.count()) await selected.click();
+  // The virtual grid paints the scrolled range on the next animation frame.
+  await selected.click();
+  await waitFor(() => selected.getAttribute("aria-pressed").then(value => value === "true"), "select last row");
   await page.locator("#messageTab").click();
   const messageTabId = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   await page.locator("#addQueryTab").click();
@@ -507,7 +525,8 @@ await check("delayed query from another tab does not pollute the active tab", as
   await page.locator("#resultTab").click();
   const after = await viewport.evaluate((node) => ({ top: node.scrollTop, left: node.scrollLeft }));
   expect(Math.abs(after.top - before.top) < 80 && Math.abs(after.left - before.left) < 80, "late result reset grid scroll");
-  if (await selected.count()) expect(await selected.getAttribute("aria-pressed") === "true", "late result cleared selected row");
+  await selected.waitFor({ state: "visible" });
+  expect(await selected.getAttribute("aria-pressed") === "true", "late result cleared selected row");
 });
 
 await check("late errors remain attached to the background tab", async () => {

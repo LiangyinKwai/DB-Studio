@@ -33,7 +33,7 @@ const presentations = Object.freeze(Object.fromEntries(Object.entries(definition
   type,
   Object.freeze({
     type, label, description,
-    icon: `<span class="redis-key-icon redis-key-icon--${type}" role="img" aria-label="${label}" title="${label}">${({ unknown: '?', missing: '失效', module: 'module' })[type] || type}</span>`,
+    icon: `<span class="redis-key-icon redis-key-icon--${type}" role="img" aria-label="${label}" title="${label}">${({ unknown: '未知', missing: '失效', module: 'module' })[type] || type}</span>`,
   }),
 ])));
 

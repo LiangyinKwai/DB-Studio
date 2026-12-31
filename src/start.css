@@ -1,0 +1,73 @@
+/* Until an instance is selected there are no objects to browse. The layout
+   model keeps the user's saved widths and fold state for the next connection. */
+body.no-instance :is(#objectsPane, #objectsRail, #objectsSplitter),
+body.no-profiles.no-history.empty-workspace-mode :is(#connectionsPane, #connectionsRail, #connectionsSplitter) {
+  display: none;
+}
+body.no-instance .workspace-body {
+  --objects-track-width: 0px;
+  --objects-splitter-width: 0px;
+}
+body.no-profiles.no-history.empty-workspace-mode .workspace-body {
+  --connections-track-width: 0px;
+  --connections-splitter-width: 0px;
+}
+body.empty-workspace-mode .tabbar,
+body.empty-workspace-mode #resultEmpty > :is(.empty-symbol, h2, p),
+body.empty-workspace-mode .pane-footnote:not([data-state="error"]),
+body.empty-workspace-mode.no-profiles.no-history :is(.header-location, #openCommands, #showShortcuts, #resetLayout) { display: none; }
+body.empty-workspace-mode.no-profiles.no-history .app-header {
+  grid-template-columns: 1fr;
+  background: var(--app-bg);
+  border-color: transparent;
+}
+body.empty-workspace-mode.no-profiles.no-history .statusbar { background: var(--app-bg); border-color: transparent; }
+body.empty-workspace-mode .editor-result { min-height: 0; }
+.tabbar #addQueryTab :is(kbd, #welcomeQuery), .start-actions #addQueryTab > .ui-icon { display: none; }
+.workspace-start {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(32px, 5cqw, 72px);
+  max-width: 100%;
+  text-align: left;
+  color: var(--app-text);
+  flex: none;
+}
+.start-tools { width: 258px; max-width: 100%; }
+.start-identity { display: flex; align-items: center; gap: 15px; margin: 0 8px 24px; }
+.start-identity > div { min-width: 0; }
+#startIcon { display: flex; color: var(--driver-color); flex: none; }
+#startIcon .ui-icon { width: 38px; height: 38px; }
+.start-app-icon { width: 66px; height: 66px; }
+#startTitle { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.35px; }
+.no-instance #startTitle { font-size: 28px; font-weight: 650; letter-spacing: -.9px; line-height: 1.25; }
+#startDetail, #startTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#startDetail { margin-top: 4px; font-size: 12px; color: var(--app-muted); }
+#startConnections { width: 366px; padding-left: clamp(32px, 5cqw, 72px); border-left: 1px solid var(--hairline); }
+#startConnectionTitle { font-size: 15px; margin: 0 10px 12px; font-weight: 600; }
+body .start-actions button, body #startActions #addQueryTab, body .start-driver {
+  display: flex; width: 100%; height: 38px; padding: 0 10px;
+  align-items: center; justify-content: flex-start; gap: 12px;
+  color: var(--app-text); font-size: 13px; text-align: left; font-weight: 450;
+  border: 0; border-radius: 5px; margin: 0;
+}
+#welcomeQuery { display: flex; gap: 12px; align-items: center; }
+.start-actions button svg { color: var(--accent-muted); }
+body .start-actions button kbd { margin-left: auto; color: var(--app-muted); font-size: 12px; }
+body .start-driver { height: 48px; }
+.start-driver strong { font-weight: 550; }
+.start-driver small { color: var(--app-muted); margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+.start-driver > .ui-icon { color: var(--driver-color); width: 23px; height: 23px; }
+.start-driver > svg:last-child { color: var(--app-muted); }
+body #startActions button:hover, body .start-driver:hover { color: var(--app-text); background: var(--hover-bg); }
+body #startActions button:active, body .start-driver:active { background: var(--selected-bg); }
+
+@container (max-width: 705px) {
+  .workspace-start { flex-direction: column; width: min(100%, 310px); gap: 20px; }
+  .start-tools, #startConnections { width: 100%; }
+  .start-identity { margin-bottom: 12px; }
+  #startConnections { padding: 16px 0 0; border: 0; border-top: 1px solid var(--hairline); }
+  body .start-driver { height: 38px; }
+  .start-app-icon { width: 50px; height: 50px; }
+}

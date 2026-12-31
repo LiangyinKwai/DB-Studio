@@ -932,6 +932,7 @@ test('column menu copies the exact column name and only visible column data', as
   emit(grid.cellMenu.querySelector('[data-column-action="copy-name"]'), 'click');
   await Promise.resolve();
   assert.equal(copied.at(-1), 'note');
+  assert.equal(document.activeElement, header.querySelector('[data-select-column]'));
   grid.openColumnMenu(header);
   emit(grid.cellMenu.querySelector('[data-column-action="copy-data"]'), 'click');
   await Promise.resolve();
@@ -940,6 +941,21 @@ test('column menu copies the exact column name and only visible column data', as
   grid.rows = [[999, 'another result']];
   emit(grid.cellMenu.querySelector('[data-column-action="copy-data"]'), 'click');
   assert.equal(copied.length, 2);
+});
+
+test('column menu describes clearing an active sort and still offers the other direction', (t) => {
+  const grid = domGrid(t);
+  delete grid.renderHeader;
+  for (const [direction, action, other] of [[1, 'ascending', 'descending'], [-1, 'descending', 'ascending']]) {
+    grid.sortColumn(1, direction);
+    grid.openColumnMenu(grid.header.querySelector('[data-column-header="1"]'));
+    const reset = grid.cellMenu.querySelector(`[data-column-action="${action}"]`);
+    assert.equal(reset.textContent, '恢复原始顺序');
+    assert.match(grid.cellMenu.querySelector(`[data-column-action="${other}"]`).textContent, /序排列/);
+    emit(reset, 'click');
+    assert.equal(grid.sort, null);
+    assert.deepEqual(grid.visibleOrder, [0, 1, 2]);
+  }
 });
 
 

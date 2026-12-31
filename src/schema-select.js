@@ -2,7 +2,7 @@
 export function createSchemaSelect({ trigger, label, panel, search, list, empty, count, backButton, onChange, onOpen, onClose, manageTrigger = true }) {
   let options = [], value = "", selectedValue = "", contextKey, activeValue;
   let noun = "Schema";
-  let refreshing = false;
+  let refreshing = false, composing = false, anchor;
   let navigate, selectOption, level;
   count.setAttribute("role", "status");
   count.setAttribute("aria-live", "polite");
@@ -13,6 +13,7 @@ export function createSchemaSelect({ trigger, label, panel, search, list, empty,
 
   function close(restoreFocus = false) {
     const wasOpen = isOpen();
+    composing = false;
     panel.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
     search.setAttribute("aria-expanded", "false");
@@ -23,6 +24,7 @@ export function createSchemaSelect({ trigger, label, panel, search, list, empty,
   function position() {
     if (!isOpen()) return;
     const rect = trigger.getBoundingClientRect();
+    anchor = rect;
     const width = Math.max(0, Math.min(316, window.innerWidth - 16));
     panel.style.width = `${width}px`;
     panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
@@ -87,7 +89,7 @@ export function createSchemaSelect({ trigger, label, panel, search, list, empty,
     search.setAttribute("aria-expanded", "true");
     position();
     render();
-    search.focus();
+    search.focus({ preventScroll: true });
     onOpen?.();
   }
   function choose(nextValue) {
@@ -108,9 +110,20 @@ export function createSchemaSelect({ trigger, label, panel, search, list, empty,
       open();
     }
   });
-  search.addEventListener("input", () => { activeValue = undefined; render(); });
+  const filter = () => { activeValue = undefined; render(); };
+  search.addEventListener("compositionstart", () => { composing = true; });
+  search.addEventListener("compositionend", () => {
+    composing = false;
+    if (isOpen()) filter();
+  });
+  search.addEventListener("input", event => {
+    if (!composing && !event.isComposing) filter();
+  });
   search.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (composing || event.isComposing || event.keyCode === 229) {
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const visible = filtered();
@@ -160,7 +173,11 @@ export function createSchemaSelect({ trigger, label, panel, search, list, empty,
   };
   window.addEventListener("resize", closeForViewportChange);
   document.addEventListener("scroll", (event) => {
-    if (isOpen() && !panel.contains(event.target)) closeForViewportChange();
+    // Restoring a tab can deliver a delayed scroll from the grid or tab bar
+    // after this picker opens. Neither moves the trigger.
+    if (!isOpen() || !event.target.contains(trigger)) return;
+    const rect = trigger.getBoundingClientRect();
+    if (rect.left !== anchor.left || rect.top !== anchor.top || rect.bottom !== anchor.bottom) closeForViewportChange();
   }, true);
   return {
     open,

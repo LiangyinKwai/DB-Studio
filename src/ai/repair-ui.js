@@ -86,13 +86,13 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
   const docker = context.dialect !== 'sqlite';
   const engine = context.dialect === 'postgres' ? 'PostgreSQL' : context.dialect === 'mariadb' ? 'MariaDB' : 'MySQL';
   const { dialog, find, show } = modal({
-    className: 'ai-repair', title: 'SQL 修复', symbol: 'WandSparkles',
+    className: 'ai-repair', title: 'SQL 修复', symbol: 'Wrench',
     subtitle: `${failure.target} · 第 ${failure.number} 条 · ${failure.location}`,
     body: `<div class="kb-status" data-diagnostic></div>
       <div class="kb-row kb-patch-tools">
         <div class="kb-note kb-grow" data-reason aria-live="polite"></div>
         <button type="button" data-repeat-field class="secondary-btn" hidden></button>
-        <button type="button" data-suggest class="secondary-btn"><i data-kb-icon="Sparkles"></i>获取 AI 建议</button>
+        <button type="button" data-suggest class="secondary-btn"><i data-kb-icon="MessageSquareText"></i>获取 AI 建议</button>
       </div>
       <div class="kb-row kb-sources" role="group" aria-label="为报错列选择来源" hidden>
         <small>选择来源列</small>

@@ -12,7 +12,7 @@ function gridState() {
     header: { querySelector() { return null; } },
     invalidate() {}, render() {}, updateFooter() {}, updateSelectionDisplay() {},
     focusActiveCell() {}, announce(message) { this.announcement = message; },
-    columnRange() { return { start: 0 }; },
+    columnRange() { return { start: 0, firstVisible: 0 }; },
   });
   return grid;
 }
@@ -74,6 +74,52 @@ test('keyboard selection selects only filtered rows and Escape clears it', () =>
   assert.equal(grid.selected.size, 0);
 });
 
+function wideGrid() {
+  const grid = gridState();
+  grid.columns = Array.from({ length: 100 }, (_, index) => 'column_' + index);
+  grid.offsets = grid.columns.map((_, index) => 40 + 100 * index);
+  grid.widths = grid.columns.map(() => 100);
+  grid.viewport = { scrollTop: 0, scrollLeft: 500, clientWidth: 340, clientHeight: 300, closest: () => null };
+  delete grid.columnRange;
+  return grid;
+}
+
+test('entering a horizontally scrolled grid skips overscan columns hidden under the row gutter', () => {
+  const grid = wideGrid();
+  grid.handleKeydown(keyEvent(grid, 'ArrowDown', { target: grid.viewport }));
+  assert.deepEqual(grid.activeCell, { position: 0, column: 5 });
+});
+
+test('Home and End materialize distant headers before moving keyboard focus, including range selection', () => {
+  const grid = wideGrid();
+  let range = grid.columnRange();
+  let focused;
+  grid.render = () => { range = grid.columnRange(); };
+  grid.header.querySelector = selector => {
+    const column = Number(selector.match(/data-select-column="(\d+)"/)?.[1]);
+    return column >= range.start && column < range.end ? { focus() { focused = column; } } : null;
+  };
+  const press = (column, key, shiftKey = false) => {
+    const target = { dataset: { selectColumn: String(column) }, closest: selector => selector === '[data-select-column]' ? target : null };
+    grid.handleKeydown(keyEvent(grid, key, { target, shiftKey }));
+  };
+  press(5, 'End');
+  assert.equal(grid.viewport.scrollLeft, 9700);
+  assert.equal(focused, 99);
+  press(99, 'Home', true);
+  assert.equal(grid.viewport.scrollLeft, 0);
+  assert.equal(focused, 0);
+  assert.equal(grid.selectedColumns.size, 100);
+});
+
+test('repeated navigation across rows never jumps to the trailing edge of an oversized column', () => {
+  const grid = wideGrid();
+  grid.widths[5] = 800;
+  grid.scrollColumnIntoView(5);
+  grid.scrollColumnIntoView(5);
+  assert.equal(grid.viewport.scrollLeft, 500);
+});
+
 test('space and Shift + space select contiguous visible rows', () => {
   const grid = gridState();
   grid.visibleOrder = [2, 0, 3];
@@ -125,6 +171,18 @@ test('auto-fit counts CJK characters as double-width cells', () => {
   grid.setColumnWidth = (index, width) => widths.push(width);
   grid.fitColumn(1);
   assert.deepEqual(widths, [11 * 7 + 28]);
+});
+
+test('auto-fit reserves header controls even with a short value or a wide column name', () => {
+  const grid = gridState();
+  grid.columns = ['created_at', '下单时间'];
+  grid.rows = [[1, '']];
+  grid.visibleOrder = [0];
+  const widths = [];
+  grid.setColumnWidth = (index, width) => widths.push(width);
+  grid.fitColumn(0);
+  grid.fitColumn(1);
+  assert.deepEqual(widths, [10 * 7 + 66, 8 * 7 + 66]);
 });
 
 test('copying prioritizes selected rows and preserves explicit native text selections', () => {

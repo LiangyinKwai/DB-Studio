@@ -24,7 +24,7 @@ export function emptyResultAction(tab) {
   if (tab?.error) return { action: 'message', label: '查看错误详情' };
   if (!tab?.connectionId) return { action: 'connect', label: '选择数据库连接' };
   if (tab.tableView !== false) {
-    if (tab.redisKey) return { action: 'refresh', label: '加载 Key 数据' };
+    if (tab.redisKey != null) return { action: 'refresh', label: '加载 Key 数据' };
     if (tab.browse) return { action: 'tableSql', label: '打开 SQL 编辑器' };
   }
   return { action: 'editor', label: '开始编写 SQL' };

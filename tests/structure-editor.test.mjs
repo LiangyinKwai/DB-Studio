@@ -69,6 +69,29 @@ const newRows = () => [
   { name: 'id', dataType: 'bigint', nullable: false, primaryKey: true, identity: true, defaultValue: '', comment: '' },
   { name: 'status', dataType: 'varchar(64)', nullable: false, defaultValue: "'draft'", comment: "状态 'draft'" },
 ];
+test('column name feedback identifies the offending row across dialects', () => {
+  for (const driver of ['postgres', 'mysql', 'sqlite']) {
+    const rows = newRows();
+    for (const name of ['', driver === 'postgres' ? 'id' : 'ID']) {
+      rows[1].name = name;
+      assert.throws(() => buildCreateTablePlan({ schema: 'main', name: 'orders' }, rows, driver),
+        error => error.column === rows[1] && error.field === 'name' && /重复|不能为空/.test(error.message));
+    }
+  }
+});
+
+test('PostgreSQL column names exceeding the byte limit are caught before preview and rename', () => {
+  const rows = newRows();
+  rows[1].name = '中'.repeat(21);
+  assert.match(buildCreateTablePlan(details, rows).sql, /中{21}/);
+  rows[1].name += 'x';
+  assert.throws(() => buildCreateTablePlan(details, rows), /63 字节/);
+  const draft = createStructureDraft(details);
+  draft[1].name = rows[1].name;
+  assert.throws(() => buildStructurePlan(details, draft),
+    error => error.column === draft[1] && error.field === 'name' && /63 字节/.test(error.message));
+});
+
 test('new tables include composite indexes and constraints with dialect-specific DDL', () => {
   for (const driver of ['postgres', 'mysql']) {
     const rows = newRows();

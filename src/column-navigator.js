@@ -1,13 +1,24 @@
+import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
+
 const normalize = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase().trim();
 
 /** Search metadata only; the source index is never replaced by a filtered position. */
 export function filterColumnNavigationItems(items, query = '') {
   const terms = normalize(query).split(/\s+/u).filter(Boolean);
   if (!terms.length) return [...items];
-  return items.filter(item => {
+  // Avoid jumping to a varchar(255) field when the user asks for column
+  // 255. A bare number still finds matching names; #255 is unambiguous.
+  const only = terms.length === 1 && /^#\d+$/u.test(terms[0]);
+  if (only) return items.filter(item => item.index + 1 === Number(terms[0].slice(1)));
+  const matches = items.filter(item => {
     const text = normalize(`${item.name} ${item.type || ''} ${item.index + 1}`);
     return terms.every(term => text.includes(term));
   });
+  if (terms.length === 1 && /^\d+$/u.test(terms[0])) {
+    const exact = matches.findIndex(item => String(item.index + 1) === terms[0]);
+    if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+  }
+  return matches;
 }
 
 let sequence = 0;
@@ -32,7 +43,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
   heading.append(title, dismiss);
   const search = node('input', 'column-navigator-search');
   search.type = 'text';
-  search.placeholder = '搜索列名、类型或列序号…';
+  search.placeholder = '搜索列名、类型或序号，如 #12';
   search.autocomplete = 'off';
   search.spellcheck = false;
   search.setAttribute('role', 'combobox');
@@ -47,7 +58,9 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
   const empty = node('p', 'column-navigator-empty', '未找到匹配的列');
   empty.hidden = true;
   const footer = node('div', 'column-navigator-footer');
-  footer.append(node('span', '', '↑ ↓ 选择 · Enter 定位'));
+  const shortcuts = node('span', 'column-navigator-shortcuts');
+  shortcuts.append(node('kbd', '', '↑'), node('kbd', '', '↓'), '选择', node('kbd', '', '↵'), '定位');
+  footer.append(shortcuts);
   const count = node('span', 'column-navigator-count');
   count.setAttribute('role', 'status');
   count.setAttribute('aria-live', 'polite');
@@ -67,6 +80,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
 
   function restoreFocus() {
     search.setAttribute('aria-expanded', 'false');
+    search.removeAttribute('aria-activedescendant');
     const target = previousFocus;
     previousFocus = null;
     if (target?.isConnected) target.focus({ preventScroll: true });
@@ -81,25 +95,26 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
 
   function select(index, scroll = true) {
     selected = index;
-    list.querySelectorAll('[role="option"]').forEach(option => option.setAttribute('aria-selected', String(Number(option.dataset.optionIndex) === index)));
-    const option = list.querySelector(`[data-option-index="${index}"]`);
-    if (option) {
-      search.setAttribute('aria-activedescendant', option.id);
-      if (scroll) option.scrollIntoView({ block: 'nearest' });
-    } else search.removeAttribute('aria-activedescendant');
+    selectPaletteOption(search, list.children[index], scroll);
+  }
+
+  function isCurrent() {
+    if (getGrid() === grid && grid.columns === columns && grid.rows === rows && !grid.destroyed) return true;
+    // A search after the stale-result warning must not bring the old rows back.
+    visible = [];
+    list.replaceChildren();
+    select(-1, false);
+    empty.textContent = '结果已变化，请重新打开列定位';
+    empty.hidden = false;
+    list.hidden = true;
+    count.textContent = '结果已变化';
+    search.setAttribute('aria-expanded', 'false');
+    return false;
   }
 
   function reveal(index) {
     const item = visible[index];
-    if (!item) return;
-    if (getGrid() !== grid || grid.columns !== columns || grid.rows !== rows || grid.destroyed) {
-      empty.textContent = '结果已变化，请重新打开列定位';
-      empty.hidden = false;
-      list.hidden = true;
-      count.textContent = '结果已变化';
-      search.removeAttribute('aria-activedescendant');
-      return;
-    }
+    if (!item || !isCurrent()) return;
     try {
       close();
       grid.revealColumn(item.index);
@@ -107,6 +122,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
   }
 
   function render() {
+    if (!isCurrent()) return;
     visible = filterColumnNavigationItems(items, search.value);
     list.replaceChildren();
     list.hidden = false;
@@ -118,12 +134,17 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
       option.dataset.optionIndex = String(index);
       option.dataset.columnIndex = String(item.index);
       option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
       option.append(node('span', 'column-navigator-number', String(item.index + 1)));
       const copy = node('span', 'column-navigator-copy');
       const name = node('span', 'column-navigator-name', item.name || '（无列名）');
       name.title = item.name;
       copy.append(name);
-      if (item.type) copy.append(node('span', 'column-navigator-type', item.type));
+      if (item.type) {
+        const type = node('span', 'column-navigator-type', item.type);
+        type.title = item.type;
+        copy.append(type);
+      }
       option.append(copy);
       const states = [item.active && '当前列', item.selected && '已选', item.filtered && '已筛选'].filter(Boolean);
       if (states.length) option.append(node('span', 'column-navigator-state', states.join(' · ')));
@@ -135,7 +156,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     const active = search.value ? -1 : visible.findIndex(item => item.active);
     select(visible.length ? Math.max(0, active) : -1, false);
     list.scrollTop = 0;
-    if (active >= 0) select(active);
+    if (active >= 0 && dialog.open) select(active);
   }
 
   function position() {
@@ -171,17 +192,15 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     return true;
   }
 
-  search.addEventListener('input', render, options);
-  search.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229) return;
-    if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    if (event.key === 'ArrowDown' && visible.length) select((selected + 1) % visible.length);
-    if (event.key === 'ArrowUp' && visible.length) select((selected - 1 + visible.length) % visible.length);
-    if (event.key === 'Enter') reveal(selected);
-    if (event.key === 'Escape') close();
+  bindPaletteInput({
+    input: search, dialog, render, items: () => visible, selected: () => selected,
+    select, confirm: reveal, close, signal: abort.signal,
+  });
+  list.addEventListener('pointermove', event => {
+    const option = event.target.closest('[data-option-index]');
+    if (!option) return;
+    const index = Number(option.dataset.optionIndex);
+    if (index !== selected) select(index, false);
   }, options);
   list.addEventListener('pointerdown', event => { if (event.target.closest('[role="option"]')) event.preventDefault(); }, options);
   list.addEventListener('click', event => {
@@ -189,7 +208,6 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     if (option) reveal(Number(option.dataset.optionIndex));
   }, options);
   dismiss.addEventListener('click', () => close(), options);
-  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); }, options);
   dialog.addEventListener('close', () => { if (!dialog.open) restoreFocus(); }, options);
   dialog.addEventListener('click', event => {
     if (event.target !== dialog) return;

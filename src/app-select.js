@@ -2,10 +2,11 @@
 // choices. Inactive controls only need the placeholder and current value.
 // Each open menu reuses the catalog, including its search index.
 const catalogs = new WeakMap();
+const normalizeOption = text => text.normalize('NFKC').toLocaleLowerCase();
 
 export function createSelectCatalog(entries) {
   const choices = entries.map(([value, label], i) => ({
-    value, label, index: i + 1, search: label.toLowerCase(),
+    value, label, index: i + 1, search: normalizeOption(label),
   }));
   const byValue = new Map(choices.map(choice => [choice.value, choice]));
   function prepare(select, value) {
@@ -60,9 +61,12 @@ export function initAppSelects(root = document.body) {
     }
     const selectedIndex = () => catalog ? catalog.byValue.get(select.value)?.index ?? 0 : select.selectedIndex;
     const options = () => catalog ? [
-      { index: 0, value: '', label: select.options[0].label, search: select.options[0].label.toLowerCase() },
+      { index: 0, value: '', label: select.options[0].label, search: normalizeOption(select.options[0].label) },
       ...catalog.choices,
-    ] : [...select.options].map((option, index) => ({ index, label: option.label, disabled: option.disabled || option.parentElement?.disabled, hidden: option.hidden, group: option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '' }));
+    ] : [...select.options].map((option, index) => {
+      const group = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement : null;
+      return { index, label: option.label, disabled: option.disabled || group?.disabled, hidden: option.hidden || group?.hidden, group: group?.label || '' };
+    });
     function position() {
       const rect = trigger.getBoundingClientRect(), width = Math.min(Math.max(rect.width, 216), window.innerWidth - 16);
       active.anchor = rect;
@@ -88,10 +92,10 @@ export function initAppSelects(root = document.body) {
       else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
     }
     function render() {
-      const query = search.value.trim().toLowerCase();
+      const query = normalizeOption(search.value.trim());
       const selected = selectedIndex();
       shown = options().filter(option => !option.hidden &&
-        (!query || (option.search ?? `${option.label} ${option.group}`.toLowerCase()).includes(query)));
+        (!query || (option.search ?? normalizeOption(`${option.label} ${option.group}`)).includes(query)));
       if (!shown.some(option => option.index === highlighted && !option.disabled)) highlighted = shown.find(option => !option.disabled)?.index ?? -1;
       const items = document.createDocumentFragment();
       let group, block;
@@ -153,7 +157,18 @@ export function initAppSelects(root = document.body) {
       panel.showPopover?.(); trigger.setAttribute('aria-expanded', 'true');
       active = { trigger, close, sync, panel }; highlighted = selectedIndex();
       position(); render(); search.focus({ preventScroll: true });
-      search.addEventListener('input', render);
+      let composing = false;
+      search.addEventListener('compositionstart', () => { composing = true; });
+      search.addEventListener('compositionend', event => {
+        composing = false;
+        if (event.target === search) render();
+      });
+      search.addEventListener('input', event => {
+        if (event.target === search && !composing && !event.isComposing) render();
+      });
+      list.addEventListener('pointerdown', event => {
+        if (event.target.closest('[data-index]')) event.preventDefault();
+      });
       list.addEventListener('pointermove', event => {
         const row = event.target.closest('[data-index]');
         if (!row || row.getAttribute('aria-disabled') === 'true') return;
@@ -165,11 +180,16 @@ export function initAppSelects(root = document.body) {
         if (row) { event.preventDefault(); choose(Number(row.dataset.index)); }
       });
       panel.addEventListener('keydown', event => {
-        if (event.isComposing) return;
+        if (composing || event.isComposing || event.keyCode === 229) {
+          if (event.key === 'Escape') event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
         else if (event.key === 'Tab') { close(true); }
-        else if (event.key === 'Enter') { event.preventDefault(); if (highlighted >= 0) choose(highlighted); }
-        else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (highlighted >= 0) choose(highlighted); }
+        else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+          event.stopPropagation();
           event.preventDefault(); const enabled = shown.filter(option => !option.disabled), at = enabled.findIndex(option => option.index === highlighted);
           highlighted = enabled[event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 : Math.max(0, Math.min(enabled.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))]?.index ?? -1;
           highlight();

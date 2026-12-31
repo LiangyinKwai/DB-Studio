@@ -1,0 +1,185 @@
+/* Shared desktop dialog chrome. Specialized editors retain their own geometry. */
+body dialog, body dialog.database-dialog {
+  padding: 20px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+body dialog .dialog-header h2, body .database-dialog .dialog-header h2 {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+body .dialog-header { margin-bottom: 16px; }
+body .dialog-header > .icon-btn { flex: none; width: 26px; height: 26px; font-size: 18px; }
+body .dialog-header .eyebrow {
+  margin-bottom: 3px;
+  font-size: 11px;
+  color: var(--app-muted);
+  letter-spacing: 0;
+}
+body .dialog-actions {
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--app-border);
+}
+body .dialog-actions :is(.primary-btn,.secondary-btn,.danger-btn) { min-height: 30px; }
+body .connection-form { gap: 12px; }
+body .connection-form > :is(.dialog-header,.dialog-actions) { margin-block: 0; }
+body .connection-form label, body .driver-label {
+  gap: 5px;
+  min-width: 0;
+  color: var(--app-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+body .connection-form input:not([type="checkbox"]) {
+  height: 32px; min-width: 0; border-radius: 5px; font-size: 13px; font-weight: 400;
+}
+body .connection-form input[type="checkbox"] { width: 14px; height: 14px; }
+body .connection-form .password-toggle { height: 26px; }
+body .form-note { font-size: 12px; line-height: 1.55; }
+body .dialog-feedback:not(:empty) {
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  background: var(--success-bg);
+}
+body .dialog-feedback.error:not(:empty) { background: var(--error-bg); }
+body .create-object-dialog .structure-sql-preview { margin-top: 0; }
+body .create-object-dialog .dialog-feedback:empty, .database-dialog .dialog-feedback:empty { display: none; }
+body .confirmation-dialog [data-confirm-message] { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+body .confirmation-dialog [data-confirm-detail] { margin: 0; border-radius: 5px; }
+
+/* Connection editor: a fixed title and footer keep test/save reachable even
+   when the server sends a long certificate error at the minimum window size. */
+body #connectionModal {
+  --dialog-inset: 20px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  overflow: hidden;
+}
+#connectionForm { display: flex; flex-direction: column; max-height: calc(100dvh - 40px); }
+#connectionForm > :is(.dialog-header,.dialog-actions) {
+  flex: none;
+  margin: 0;
+  padding: 12px var(--dialog-inset);
+}
+#connectionForm > .dialog-header { align-items: center; border-bottom: 1px solid var(--app-border); }
+#connectionModal .connection-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px var(--dialog-inset);
+  background: var(--app-bg);
+}
+#connectionModal .connection-form > * { min-width: 0; }
+#connectionModal .connection-form > :not(.connection-name,.driver-field) { grid-column: 1 / -1; }
+#connectionModal .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+#connectionModal .host-grid { grid-template-columns: minmax(0, 1fr) 108px; }
+#connectionPort { font-variant-numeric: tabular-nums; }
+#connectionModal .driver-field { gap: 5px; }
+#connectionDriverTrigger {
+  height: 32px;
+  border-radius: 5px;
+  border-color: var(--control-border);
+  padding-inline: 9px;
+}
+#connectionDriverTrigger[aria-expanded="true"] { border-color: var(--accent-focus); }
+#connectionDriverPicker .driver-picker-icon {
+  width: 18px; height: 18px; box-shadow: none; border: 0; background: transparent;
+  color: var(--driver-color, var(--app-muted));
+}
+#connectionDriverPicker .driver-picker-icon svg { width: 17px; height: 17px; }
+#connectionDriverPicker .driver-picker-value { font-size: 13px; font-weight: 500; }
+#connectionDriverPicker .driver-picker-chevron { width: 7px; height: 7px; border-width: 0 1.5px 1.5px 0; }
+#connectionDriverMenu {
+  top: calc(100% + 4px); right: 0; left: auto;
+  width: max(100%, 264px);
+  max-height: min(228px, 42vh);
+  overflow-y: auto;
+  padding: 4px;
+}
+#connectionDriverMenu .driver-option { min-height: 34px; padding: 5px 8px; border-radius: 4px; }
+#connectionDriverMenu .driver-option > span:nth-child(2) {
+  display: flex; gap: 9px; align-items: baseline; flex-wrap: wrap;
+}
+#connectionDriverMenu strong { font-size: 12px; font-weight: 550; }
+#connectionDriverMenu small { font-size: 11px; }
+#connectionDriverMenu .driver-option:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: -2px; }
+body #connectionTlsField { display: flex; align-items: center; gap: 8px; min-height: 20px; cursor: pointer; font-weight: 400; }
+body #connectionTlsField input { margin: 0; }
+body #connectionTlsMode { margin-left: auto; font: 12px ui-monospace, monospace; color: var(--app-muted); }
+#connectionCaField { gap: 12px; }
+#connectionCaField > label { flex: none; }
+#connectionCaField .connection-ca-row { margin-left: 0; gap: 7px; }
+#connectionCaField input { margin: 0; font-size: 12px; text-overflow: ellipsis; }
+#connectionCaField button { height: 32px; font-size: 12px; }
+#connectionCaField .icon-btn { font-size: 17px; }
+#connectionFeedback:empty,
+#connectionModal .connection-form:has(> #connectionFeedback:not(:empty)) .connection-security-note { display: none; }
+#connectionModal [hidden] { display: none !important; }
+
+.sqlite-file-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.sqlite-file-row input { min-width: 0; flex: 1; }
+/* Leave enough room under the driver trigger to show its full menu. */
+#connectionModal.sqlite-driver .connection-form { min-height: min(264px, calc(100dvh - 180px)); align-content: start; }
+@media (max-height: 760px) {
+  #connectionModal .connection-form { row-gap: 11px; padding-block: 14px; }
+}
+@media (max-width: 500px) {
+  body #connectionModal { --dialog-inset: 14px; }
+  #connectionModal .connection-form { grid-template-columns: minmax(0, 1fr); }
+  #connectionDriverMenu { width: 100%; }
+  #connectionModal .host-grid { grid-template-columns: minmax(0, 1fr) 80px; }
+  #connectionCaField { display: grid; gap: 5px; }
+  #connectionForm .dialog-actions { flex-wrap: wrap; }
+}
+
+/* Selection dialogs and utility menus share compact rows, with a visible
+   keyboard focus indicator independent of selected or checked state. */
+body .database-dialog .database-search { height: 32px; min-width: 0; border-radius: 5px; }
+body .database-dialog .database-search input { height: 30px; padding: 0; border: 0; background: transparent; }
+.database-search:focus-within { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
+.database-list .database-option { padding: 7px 8px; border-radius: 4px; }
+.database-dialog :is(.database-option,.database-select-all) input { flex: none; width: 14px; height: 14px; margin: 0; }
+.database-dialog :is(.database-option,.database-select-all) small { font-size: 11px; }
+.database-option .database-option-icon { flex: none; }
+.database-option > span:last-of-type, .database-option > small { overflow-wrap: anywhere; }
+#schemaPickerDatabaseName { color: var(--app-muted); overflow-wrap: anywhere; }
+body .connection-groups-dialog input { height: 32px; background: var(--input-bg); border-color: var(--control-border); }
+.connection-groups-dialog .connection-group-settings { max-height: min(180px, 18dvh); }
+.connection-groups-dialog .connection-group-members { max-height: min(260px, 27dvh); }
+.connection-groups-dialog .connection-group-member { padding-block: 7px; }
+.connection-groups-dialog .connection-group-members-heading { margin-top: 14px; padding-top: 12px; }
+.connection-groups-dialog [data-delete-group]:hover { color: var(--error); }
+body .shortcuts-dialog { width: min(640px, calc(100vw - 40px)); }
+.shortcut-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+.shortcut-groups h3 { margin: 0 0 6px; color: var(--app-muted); font-size: 12px; font-weight: 500; }
+.shortcut-groups dl { margin-bottom: 0; }
+.shortcuts-dialog .shortcut-list > div { padding-block: 8px; min-height: 37px; }
+.shortcuts-dialog .shortcut-list > div:last-child { border: none; }
+@media(max-width: 590px) { .shortcut-groups { grid-template-columns: 1fr; gap: 20px; } }
+.shortcuts-dialog .shortcut-list kbd { font-size: 11px; color: var(--app-text); box-shadow: none; }
+body :is(.context-menu, .schema-select-menu, .driver-picker-menu, .theme-menu, .page-jump-panel) {
+  border-radius: 7px; box-shadow: var(--elevation-popover);
+}
+body :is(.context-menu,.theme-menu) { padding: 4px; }
+body .context-menu button, body .theme-menu .theme-option {
+  min-height: 29px; padding: 6px 10px; border-radius: 4px; font-size: 12px;
+}
+body .context-menu button:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: -2px; }
+body .context-menu-title { border-color: var(--app-border); padding: 6px 9px 8px; }
+body .context-menu [data-redis-context-action="delete"] { color: var(--error); }
+body .schema-select-footer { background: var(--app-panel); font-size: 11px; }

@@ -26,6 +26,8 @@ const redis = new Map([
   ["redis-local", new Map([
     ["users:1", { keyType: "hash", ttl: 120, fields: new Map([["name", "Ada"], ["role", "admin"]]) }],
     ["cache:home", { keyType: "string", ttl: 90, value: "home" }],
+    ["", { keyType: "string", ttl: -1, value: "zero-length-key" }],
+    ["k\r\n\0x", { keyType: "string", ttl: -1, value: "control-key" }],
   ])],
   ["redis-remote", new Map([
     ["users:1", { keyType: "hash", ttl: 600, fields: new Map([["name", "Remote Ada"], ["role", "admin"]]) }],
@@ -256,6 +258,13 @@ await check("Redis type picker supports keyboard selection, dismiss and reset", 
   await page.keyboard.press("Enter");
   expect(await page.locator("#redisCreateScoreRow").isVisible(), "Sorted Set score missing");
   expect(await page.locator("#redisCreateFieldRow").isHidden(), "Hash field stayed visible");
+  await page.locator("#redisCreateScore").fill("");
+  await trigger.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await page.locator("#redisCreateKey").fill("test:string");
+  expect(await page.locator("#redisCreateScore").isDisabled(), "inactive score field still validates");
+  expect(await page.locator("#redisCreateForm").evaluate(form => form.checkValidity()), "hidden fields blocked string creation");
   await trigger.click();
   await page.keyboard.press("Escape");
   expect(await page.locator("#redisCreateTypeMenu").isHidden(), "Escape did not close picker");
@@ -369,6 +378,27 @@ await check("Redis history preserves its command DB and blank consoles use the c
   await waitFor(() => page.locator("#tableToolbarTitle").innerText().then(value => value === "otherdb:key"), "DB 1 key tab");
   await page.locator("#addQueryTab").click();
   expect(await page.locator("#redisConsoleDatabase").inputValue() === "0", "key browser changed new-console default");
+});
+
+await check("Redis tree, refresh and restored tab identity preserve unusual names", async () => {
+  await ensureConnection("redis-local");
+  await expandRedisDatabase(0);
+  for (const [key, label] of [["", "（空键名）"], ["k\r\n\0x", '"k\\r\\n\\u0000x"']]) {
+    const before = calls("get_redis_value").length;
+    await page.locator("#objectTree .redis-key-object").getByRole("button", { name: label, exact: true }).click();
+    await waitFor(() => calls("get_redis_value").length > before, "open unusual key");
+    expect(calls("get_redis_value").at(-1).args.key === key, "tree changed Redis identity");
+    expect(await page.locator("#tableToolbarTitle").innerText() === label, "missing display label");
+    const saved = await page.evaluate(() => {
+      const prefix = "db-studio.workspace-tabs.v2";
+      return JSON.parse(localStorage.getItem(prefix)).find(tab => tab.id === localStorage.getItem(prefix + ".active"));
+    });
+    expect(saved?.redisKey === key, "saved tab identity changed");
+    await page.locator("#refreshTableData").click();
+    await waitFor(() => calls("get_redis_value").length >= before + 2, "reload unusual key");
+    expect(calls("get_redis_value").at(-1).args.key === key, "refresh changed Redis identity");
+    await page.locator(".query-tab.active .tab-close").click();
+  }
 });
 
 await check("Redis hash cell save uses CAS request and preserves connection scope", async () => {

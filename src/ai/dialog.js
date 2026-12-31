@@ -1,13 +1,13 @@
 import {
-  createElement, Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container,
-  ShieldCheck, CircleCheck, CircleAlert, X, WandSparkles, LoaderCircle, Clock3,
+  createElement, ArrowRightLeft, Send, MessageSquareText, Settings2, ArrowRight, FileSpreadsheet, Database, Container,
+  ShieldCheck, CircleCheck, CircleAlert, X, Wrench, LoaderCircle, Clock3,
   GitCompareArrows, Undo2, Check, LockKeyhole, Eye, Table2, FlaskConical,
   ChevronLeft, ChevronRight, LocateFixed, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 } from 'lucide';
 
 const icons = {
-  Sparkles, Settings2, ArrowRight, FileSpreadsheet, Database, Container, ShieldCheck, CircleCheck,
-  CircleAlert, X, WandSparkles, LoaderCircle, Clock3, GitCompareArrows, Undo2, Check, LockKeyhole,
+  ArrowRightLeft, Send, MessageSquareText, Settings2, ArrowRight, FileSpreadsheet, Database, Container, ShieldCheck, CircleCheck,
+  CircleAlert, X, Wrench, LoaderCircle, Clock3, GitCompareArrows, Undo2, Check, LockKeyhole,
   Eye, Table2, FlaskConical, ChevronLeft, ChevronRight, LocateFixed, Unplug, RotateCcw, FileCode2, ScanEye, ListFilter,
 };
 
@@ -57,6 +57,7 @@ export function modal({ className, title, subtitle, symbol, body, actions }) {
   const dialog = element('dialog', null, `kb-dialog ${className}`);
   const titleId = `kb-title-${++sequence}`;
   dialog.setAttribute('aria-labelledby', titleId);
+  if (subtitle) dialog.setAttribute('aria-describedby', `${titleId}-description`);
   dialog.innerHTML = `<div class="kb-shell">
     <header class="kb-header">
       <div class="kb-symbol"></div>
@@ -70,6 +71,7 @@ export function modal({ className, title, subtitle, symbol, body, actions }) {
   const find = selector => dialog.querySelector(selector);
   find('.kb-symbol').append(icon(symbol, 20));
   find('h2').textContent = title;
+  find('.kb-title p').id = `${titleId}-description`;
   find('.kb-title p').textContent = subtitle;
   find('.kb-title p').title = subtitle;
   fillIcons(dialog);

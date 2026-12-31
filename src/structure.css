@@ -1,0 +1,97 @@
+/* Keep object names and actions together without shrinking a long definition. */
+#structurePanel { padding: 14px 16px; background: var(--input-bg); }
+#structurePanel .structure-actions { gap: 6px; margin: 0 0 8px; }
+#structurePanel .structure-actions:not(:has(button, .structure-refresh-status:not(:empty))) { margin: 0; }
+#structurePanel .structure-title { align-items: center; min-height: 30px; gap: 8px; margin: 0; }
+.structure-title-name { min-width: 0; overflow-wrap: anywhere; font: 550 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+#structurePanel .structure-kind { flex: none; white-space: nowrap; padding: 0; border: 0; background: transparent; font-size: 12px; font-weight: 400; color: var(--app-muted); }
+#structurePanel .structure-comment { margin: 6px 0 10px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+#structurePanel .object-properties { clear: both; row-gap: 8px; padding-block: 10px; border-block: 1px solid var(--app-border); }
+#structurePanel .object-properties dd { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+#structurePanel .structure-tabs { clear: both; margin: 6px 0 0; border-color: var(--app-border); }
+#structurePanel .structure-tabs .result-tab { min-height: 34px; height: auto; }
+#structurePanel .definition { clear: both; padding: 12px 0; margin: 0; border: 0; font-size: 12px; }
+#structurePanel .routine-definition { clear: both; margin-top: 10px; border-radius: 4px; }
+@container (min-width: 540px) {
+  #structurePanel .structure-actions:has(button):not(:has(.structure-refresh-status:not(:empty))) {
+    float: right; max-width: 52%; margin: 0 0 6px 12px; justify-content: flex-end;
+  }
+}
+
+/* The scrollable panel holds the sticky heading. Editors have their own scroller. */
+body .structure-table { font-size: 12px; line-height: 1.5; }
+body .structure-table th { padding: 7px 10px; font-weight: 550; color: var(--app-text); }
+#structurePanel .structure-table th { top: -14px; }
+#structurePanel .structure-table td { padding: 7px 10px; vertical-align: top; border-color: var(--hairline); }
+#structurePanel .structure-table td + td { border-left: 1px solid var(--hairline); }
+#structurePanel .structure-table tbody tr:hover { background: var(--hover-bg); }
+#structurePanel .structure-table td code,
+#structurePanel .structure-table td:first-child:not([colspan]) {
+  color: var(--app-text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+#structurePanel [id$="-fields-panel"] td:nth-child(2) {
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--syntax-keyword);
+}
+#structurePanel .pk-badge {
+  display: inline-block; padding: 0; margin-left: 6px; border: 0; background: transparent;
+  font: 600 10px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace; vertical-align: top; color: var(--warning);
+}
+
+/* Keep input heights in sync with the type parameter steppers and comment controls. */
+body .structure-editor-dialog .structure-editor-scroll {
+  border-radius: 4px; background: var(--input-bg); scroll-padding: 34px 4px 4px;
+}
+body .structure-editor-dialog .structure-table th { top: 0; padding: 7px 5px; font-size: 11px; }
+body .structure-editor-table td { padding: 4px 5px; border-color: var(--hairline); }
+body .structure-editor-table tbody tr:not(.changed):hover { background: var(--app-surface); }
+/* All fields in a new definition are additions. Highlight the active row
+   only, reserving the change indicator for edits to existing tables. */
+body .create-table-dialog .structure-editor-table .changed { background: var(--app-surface); }
+body .create-table-dialog .structure-editor-table .changed:hover { background: var(--app-panel); }
+body .create-table-dialog .structure-editor-table .changed:focus-within { background: var(--selected-bg); }
+body .structure-editor-table tr:focus-within td:first-child,
+body .create-table-dialog .structure-editor-table tr:focus-within td:nth-child(2) { box-shadow: inset 2px 0 var(--accent-focus); }
+body .structure-editor-table [data-remove-column]:enabled:hover { color: var(--error); }
+body .structure-editor-table .removed [data-remove-column]:enabled:hover { color: var(--accent-muted); }
+body .structure-editor-table input[aria-invalid="true"] { border-color: var(--error); }
+body .structure-editor-form .dialog-feedback:empty { display: none; }
+body .structure-editor-form .dialog-feedback:not(.error):not(:empty) { color: var(--app-muted); background: var(--app-panel); }
+body .structure-editor-footer .locate-field { margin-right: auto; color: var(--accent-muted); }
+body .structure-editor-form .structure-validation { max-height: 48px; overflow: auto; overflow-wrap: anywhere; }
+body .structure-editor-form .structure-sql-preview.invalid pre { color: var(--error); }
+/* Keep the delete affordance in view at the 1060 px minimum window. */
+@media (max-width: 1180px) {
+  body .create-table-dialog:not(.sqlite-structure-editor) .structure-editor-table { min-width: 980px; }
+  body .create-table-dialog .structure-editor-table :is(th, td) { padding-inline: 3px; }
+  body .create-table-dialog .structure-editor-table th:nth-child(2) { width: 132px; }
+  body .create-table-dialog:not(.sqlite-structure-editor) .structure-editor-table th:nth-child(3) { width: 390px; }
+  body .create-table-dialog .structure-editor-table th:is(:nth-child(4), :nth-child(5), :nth-child(6)) { width: 34px; }
+  body .create-table-dialog:not(.sqlite-structure-editor) .structure-editor-table th:nth-child(7) { width: 218px; }
+  body .create-table-dialog .structure-editor-table th:nth-child(8):not(:last-child) { width: 94px; }
+  body .create-table-dialog .structure-editor-table th:last-child { width: 44px; }
+  body .create-table-dialog .column-type-picker { min-width: 132px; }
+  body .create-table-dialog .column-default-control > .app-select-trigger {
+    flex-basis: 80px; width: 80px; min-width: 80px; padding-inline: 6px;
+  }
+}
+body .structure-editor-table :is(input[type="text"], .app-select-trigger) { border-radius: 4px; }
+body .structure-editor-table :is(input[data-field="dataType"], input[data-field="name"], input[data-field="defaultValue"]) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+body .structure-editor-table input:focus, body .structure-table-comment textarea:focus { border-color: var(--accent-focus); }
+body .structure-editor-table .removed { background: var(--error-bg); }
+body .structure-table-comment textarea, body .structure-sql-preview { border-radius: 4px; }
+body .structure-sql-preview summary { font-weight: 500; }
+body .structure-editor-form .structure-sql-preview summary { padding: 8px 10px; line-height: 20px; }
+body .structure-editor-form .structure-sql-preview pre { border-top: 1px solid var(--app-border); padding: 8px 10px; }
+body .column-type-menu { padding: 4px; border-radius: 6px; box-shadow: var(--elevation-popover); }
+body .column-type-option { padding: 6px 8px; border-radius: 4px; }
+body .column-type-option[aria-selected="true"] { background: var(--selected-bg); }
+body .column-type-copy strong { font-size: 12px; }
+body .column-type-copy small, body .column-type-group, body .column-type-footnote { font-size: 11px; }
+.structure-key-list { gap: 0; border-top: 1px solid var(--app-border); }
+.structure-key-card { border: 0; border-bottom: 1px solid var(--app-border); border-radius: 0; }
+.structure-key-card summary { padding: 8px 10px; overflow-wrap: anywhere; }
+.structure-key-card[open] summary { background: var(--app-panel); }
+.structure-key-card summary:hover { background: var(--hover-bg); }
+.structure-key-body { padding: 12px 10px; }

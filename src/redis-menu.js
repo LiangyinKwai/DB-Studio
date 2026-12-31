@@ -1,3 +1,4 @@
+import { redisKeyLabel } from './redis-key-metadata.js';
 import { redisKeyTypePresentation } from './redis-key-icons.js';
 const paths = {
   open: '<path d="M3 5h7l2 3h9v12H3z"/>', details: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/>',
@@ -26,7 +27,12 @@ export function initRedisMenus(keyMenu, databaseMenu, { shortcut }) {
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); menu.hidden = true; menu.returnFocus?.isConnected && menu.returnFocus.focus({ preventScroll: true }); }
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.hidden = true;
+        if (menu.returnFocus?.isConnected) menu.returnFocus.focus({ preventScroll: true });
+      }
     });
   };
   render(keyMenu, 'data-redis-context-action', [
@@ -39,7 +45,7 @@ export function initRedisMenus(keyMenu, databaseMenu, { shortcut }) {
   render(databaseMenu, 'data-redis-database-context-action', [[['create', '新建 Key…']], [['refresh', '刷新当前 DB'], ['console', '打开控制台']]]);
   return { prepare(menu, { key, database, type, readOnly, busy, returnFocus }) {
     const caption = menu.querySelector('.redis-menu-caption');
-    caption.textContent = key == null ? `Redis · DB ${database}` : `DB ${database} · ${key}`;
+    caption.textContent = key == null ? `Redis · DB ${database}` : `DB ${database} · ${redisKeyLabel(key)}`;
     caption.title = caption.textContent; menu.returnFocus = returnFocus;
     for (const button of menu.querySelectorAll('button')) {
       const action = button.dataset.redisContextAction || button.dataset.redisDatabaseContextAction;

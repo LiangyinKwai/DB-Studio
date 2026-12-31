@@ -66,8 +66,22 @@ export function chooseServiceModel({ ai, request, current, local }) {
   }
   input.addEventListener('input', filter);
   input.addEventListener('keydown', event => {
-    if (event.isComposing || !visible.length) return;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (event.isComposing || event.keyCode === 229) return;
+    // Clear the filter first, including the no-results state. A second Esc
+    // uses the dialog's normal cancellation path.
+    if (event.key === 'Escape' && input.value) {
+      event.preventDefault();
+      input.value = '';
+      filter();
+      return;
+    }
+    if (!visible.length) return;
+    if (event.key === 'PageUp' || event.key === 'PageDown') {
+      event.preventDefault();
+      const height = list.children[active]?.offsetHeight || list.clientHeight;
+      const step = Math.max(1, Math.floor(list.clientHeight / height) - 1);
+      highlight(Math.max(0, Math.min(visible.length - 1, active + (event.key === 'PageDown' ? step : -step))));
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       highlight(Math.max(0, Math.min(visible.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1))));
     } else if (event.key === 'Enter') {

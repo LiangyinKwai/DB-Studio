@@ -2,48 +2,46 @@
 body,
 body[data-theme="dark"] {
   color-scheme: dark;
-  --app-bg: #11141c;
-  --app-surface: #181d28;
-  --app-panel: #141923;
-  --app-text: #eaf0f8;
-  --app-muted: #a2b0c4;
-  --control-border: #4a576d;
-  --app-border: #2c3547;
-  --input-bg: #0e121a;
-  --hover-bg: #21293a;
-  --selected-bg: #252b42;
-  --selected-hover-bg: #2d3450;
-  --editor-selection-bg: #23324a;
-  --editor-match-bg: #1b273a;
-  --editor-line-bg: #a89cff0c;
-  --accent: #5b52d6;
-  --accent-hover: #685ee2;
-  --accent-line: #9d93ff;
-  --accent-focus: #a49bff;
-  --accent-muted: #cdc6ff;
+  --app-bg: #191b1e;
+  --app-surface: #202226;
+  --app-panel: #25272b;
+  --app-text: #eef0f3;
+  --app-muted: #b0b5bd;
+  --control-border: #494e56;
+  --app-border: #35393f;
+  --input-bg: #191b1e;
+  --hover-bg: #32363d;
+  --selected-bg: #233e5e;
+  --selected-hover-bg: #2b496a;
+  --editor-selection-bg: #1f3e67;
+  --editor-match-bg: #253747;
+  --editor-line-bg: #ffffff08;
+  --accent: #2068ca;
+  --accent-hover: #195ab6;
+  --accent-line: #67a9ff;
+  --accent-focus: #73b0ff;
+  --accent-muted: #95c1ff;
   --on-accent: #ffffff;
-  --primary-gradient: linear-gradient(180deg, #685fe3 0%, #564dcf 100%);
-  --primary-hover-gradient: linear-gradient(180deg, #746be9 0%, #6359dc 100%);
-  --surface-sheen: rgba(255, 255, 255, 0.055);
-  --surface-inset: rgba(0, 0, 0, 0.28);
-  --elevation-sm: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --elevation-popover: 0 14px 38px rgba(4, 7, 15, 0.62), 0 2px 8px rgba(4, 7, 15, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --elevation-modal: 0 28px 80px rgba(3, 6, 14, 0.72), 0 4px 16px rgba(3, 6, 14, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  --backdrop-bg: rgba(6, 10, 18, 0.62);
-  --driver-postgres: #96baf7;
-  --driver-mysql: #7bcbe3;
-  --driver-redis: #f2a17e;
+  --elevation-sm: none;
+  --elevation-popover: 0 6px 20px #0006, 0 2px 5px #0003;
+  --elevation-modal: 0 16px 48px #0008, 0 3px 12px #0004;
+  --backdrop-bg: #090b105c;
+  --driver-postgres: #88bbed;
+  --driver-mysql: #69cadc;
+  --driver-mariadb: #b6c8db;
+  --driver-sqlite: #84ceef;
+  --driver-redis: #ff907d;
   --catalog-data: #80c2c7;
   --catalog-function: #dfba72;
   --catalog-code: #99bde4;
   --catalog-namespace: #a3be8c;
-  --success: #7ee0b3;
+  --success: #70d7a4;
   --success-bg: #15382c;
   --warning: #f4cd82;
   --warning-bg: #382b18;
   --error: #f5a3ad;
   --error-bg: #3d222b;
-  --syntax-keyword: #ccb6ff;
+  --syntax-keyword: #94baff;
   --syntax-string: #97dfb0;
   --syntax-number: #f3c786;
   --syntax-operator: #8ad0ec;
@@ -56,48 +54,46 @@ body[data-theme="dark"] {
 }
 body[data-theme="light"] {
   color-scheme: light;
-  --app-bg: #f5f7fc;
-  --app-surface: #ffffff;
-  --app-panel: #eef2f9;
-  --app-text: #182334;
-  --app-muted: #46566d;
-  --control-border: #96a5bc;
-  --app-border: #cfd8e6;
+  --app-bg: #ffffff;
+  --app-surface: #fafbfc;
+  --app-panel: #f1f3f5;
+  --app-text: #202329;
+  --app-muted: #545d69;
+  --control-border: #c3c9d1;
+  --app-border: #dce0e5;
   --input-bg: #ffffff;
-  --hover-bg: #e4ecf7;
-  --selected-bg: #dfeafb;
-  --selected-hover-bg: #d2e1f8;
-  --editor-selection-bg: #dae8fb;
-  --editor-match-bg: #ebf1fa;
-  --editor-line-bg: #2d56b808;
-  --accent: #2d56b8;
-  --accent-hover: #23479c;
-  --accent-line: #3968d6;
-  --accent-focus: #2d56b8;
-  --accent-muted: #23479c;
+  --hover-bg: #e9edf2;
+  --selected-bg: #dbeaff;
+  --selected-hover-bg: #d1e4ff;
+  --editor-selection-bg: #cce5ff;
+  --editor-match-bg: #e2efff;
+  --editor-line-bg: #2763bb0a;
+  --accent: #175dc2;
+  --accent-hover: #124fa7;
+  --accent-line: #246cce;
+  --accent-focus: #246cce;
+  --accent-muted: #104f9f;
   --on-accent: #ffffff;
-  --primary-gradient: linear-gradient(180deg, #3662c8 0%, #2950ae 100%);
-  --primary-hover-gradient: linear-gradient(180deg, #2c55b5 0%, #204294 100%);
-  --surface-sheen: rgba(255, 255, 255, 0.9);
-  --surface-inset: rgba(15, 23, 42, 0.035);
-  --elevation-sm: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --elevation-popover: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --elevation-modal: 0 26px 70px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.07);
-  --backdrop-bg: rgba(15, 23, 42, 0.30);
-  --driver-postgres: #2958b3;
-  --driver-mysql: #156a87;
-  --driver-redis: #b54926;
+  --elevation-sm: none;
+  --elevation-popover: 0 6px 20px #1d25311a, 0 2px 5px #1d253110;
+  --elevation-modal: 0 16px 48px #17213025, 0 3px 12px #17213012;
+  --backdrop-bg: #17213036;
+  --driver-postgres: #31689a;
+  --driver-mysql: #006c87;
+  --driver-mariadb: #35485e;
+  --driver-sqlite: #14688f;
+  --driver-redis: #b83429;
   --catalog-data: #1f6970;
   --catalog-function: #754c19;
   --catalog-code: #27548a;
   --catalog-namespace: #466e3f;
-  --success: #176747;
+  --success: #126740;
   --success-bg: #e2f4ea;
   --warning: #7c5000;
   --warning-bg: #fef0d4;
   --error: #a6283f;
   --error-bg: #fde7ec;
-  --syntax-keyword: #6b38a6;
+  --syntax-keyword: #1856a6;
   --syntax-string: #1d6c40;
   --syntax-number: #844e0c;
   --syntax-operator: #1e6180;
@@ -107,8 +103,9 @@ body[data-theme="light"] {
 
 /* Driver identity is independent of the theme accent and connection status. */
 body [data-driver="postgres"] { --driver-color: var(--driver-postgres); }
-body [data-driver="mysql"], body [data-driver="mariadb"] { --driver-color: var(--driver-mysql); }
-body [data-driver="sqlite"] { --driver-color: var(--driver-postgres); }
+body [data-driver="mysql"] { --driver-color: var(--driver-mysql); }
+body [data-driver="mariadb"] { --driver-color: var(--driver-mariadb); }
+body [data-driver="sqlite"] { --driver-color: var(--driver-sqlite); }
 body [data-driver="redis"] { --driver-color: var(--driver-redis); }
 body .connection-card .connection-driver-icon,
 body #objectTree .database-icon,
@@ -122,8 +119,8 @@ body #objectTree .category-summary > span:first-child {
 }
 
 body .app-shell, body .main-pane { background: var(--app-bg); }
-body .app-header, body .connections-pane { background: var(--app-surface); }
-body .objects-pane { background: var(--app-panel); }
+body .app-header, body .objects-pane { background: var(--app-surface); }
+body .connections-pane { background: var(--app-panel); }
 body .tabbar, body .query-toolbar, body .table-toolbar, body .result-heading,
 body .editor-footer, body .statusbar, body .result-context {
   background: var(--app-surface);
@@ -140,7 +137,7 @@ body .pane-footnote, body .small-empty, body .tree-status, body .object-selectio
 body .tree-root small, body .tree summary .count, body .category-summary .count,
 body .tree summary::before, body .category-summary::before,
 body .table-toolbar-title small, body .editor-footer, body .result-context,
-body .empty-state, body .empty-shortcuts, body .header-context, body .version,
+body .empty-state, body .header-context,
 body .statusbar, body .statusbar #serverInfo, body .statusbar #workspaceStats {
   color: var(--app-muted);
   border-color: var(--app-border);
@@ -149,7 +146,7 @@ body .recent-query strong, body .table-toolbar-title,
 body .empty-state h2, body .structure-title { color: var(--app-text); }
 body .connection-card.selected {
   background: var(--selected-bg);
-  border-color: var(--accent-line);
+  border-color: transparent;
 }
 body .tree summary:hover, body .tree-category > .category-summary:hover,
 body .tree-object:hover, body .tree-object:focus-within,
@@ -157,12 +154,12 @@ body button:not(:disabled):hover {
   background: var(--hover-bg);
   color: var(--app-text);
 }
-body .tree-object.selected, body .query-tab.active,
+body .tree-object.selected,
 body .header-actions button[aria-pressed="true"] {
   background: var(--selected-bg);
   color: var(--app-text);
 }
-body .tree-object.selected:hover, body .query-tab.active:hover {
+body .tree-object.selected:hover {
   background: var(--selected-hover-bg);
 }
 body #objectTree .tree-root { cursor: pointer; }
@@ -170,7 +167,6 @@ body #objectTree .tree-root:hover { background: var(--hover-bg); }
 body #objectTree .selected {
   background: var(--selected-bg);
   color: var(--app-text);
-  box-shadow: inset 3px 0 var(--accent-focus);
 }
 body #objectTree .selected:hover { background: var(--selected-hover-bg); }
 body #objectTree .selected > .object-main,
@@ -189,12 +185,12 @@ body #objectTree summary::before, body #objectTree .category-summary::before,
 body #schemaPickerDatabaseName { color: var(--app-muted); }
 body .small-empty button, body .tree-status button { color: var(--accent-muted); }
 body .tree-root-action:hover, body .tree-database-action:hover,
-body .icon-btn:hover { color: var(--app-text); border-color: var(--app-border); }
+body .icon-btn:hover { color: var(--app-text); border-color: transparent; }
 body .query-tab { border-right-color: var(--app-border); }
 body .query-tab.active { border-top-color: var(--accent-line); }
 body .result-tab.active { color: var(--accent-muted); border-bottom-color: var(--accent-line); }
 body .tab-glyph, body .result-tab span, body .empty-symbol {
-  background: var(--hover-bg);
+  background: transparent;
   color: var(--accent-muted);
   border-color: var(--app-border);
 }
@@ -203,7 +199,7 @@ body .theme-button, body .secondary-btn {
   color: var(--app-text);
   border-color: var(--app-border);
   box-shadow: var(--elevation-sm);
-  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
+  transition: box-shadow .14s ease;
 }
 body .theme-button:not(:disabled):hover, body .secondary-btn:not(:disabled):hover {
   background-color: var(--hover-bg);
@@ -212,38 +208,20 @@ body .theme-button:not(:disabled):hover, body .secondary-btn:not(:disabled):hove
 body .theme-chevron { border-color: var(--app-muted); }
 body .primary-btn {
   color: var(--on-accent);
-  background-color: var(--accent);
-  background-image: var(--primary-gradient);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(0, 0, 0, 0.2);
-  transition: background-color .14s ease, box-shadow .14s ease, filter .14s ease;
+  background: var(--accent);
+  transition: background-color .12s ease;
 }
-body .primary-btn:not(:disabled):hover {
-  color: var(--on-accent);
-  background-color: var(--accent-hover);
-  background-image: var(--primary-hover-gradient);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 2px 5px rgba(0, 0, 0, 0.26);
-}
+body .primary-btn:not(:disabled):hover { color: var(--on-accent); background: var(--accent-hover); }
 body .danger-btn, body .danger-btn:not(:disabled):hover {
   color: var(--error);
   background-color: var(--error-bg);
   border: 1px solid color-mix(in srgb, var(--error) 30%, transparent);
 }
-body .connection-card > .connection-toggle {
-  color: var(--app-muted); background: var(--app-panel); border-color: var(--app-border);
-}
-body .connection-card > .connection-toggle[data-status="connected"] {
-  color: var(--success); background: var(--success-bg); border-color: var(--success);
-}
-body .connection-card > .connection-toggle[data-status="connecting"] {
-  color: var(--warning); background: var(--warning-bg); border-color: var(--warning);
-}
-body .connection-card > .connection-toggle[data-status="error"] {
-  color: var(--error); background: var(--error-bg); border-color: var(--error);
-}
-body .connection-card > .connection-toggle:hover { color: var(--app-text); background: var(--hover-bg); }
-body .connection-card > .connection-toggle[data-status="connected"]:hover {
-  color: var(--success); background: var(--success-bg);
-}
+body .connection-card > .connection-toggle { color: var(--app-muted); background: transparent; border: 0; }
+body .connection-card > .connection-toggle[data-status="connected"] { color: var(--success); }
+body .connection-card > .connection-toggle[data-status="connecting"] { color: var(--warning); }
+body .connection-card > .connection-toggle[data-status="error"] { color: var(--error); }
+body .connection-card > .connection-toggle:not(:disabled):hover { background: var(--hover-bg); }
 body .status-dot.connected { background: var(--success); }
 body .status-dot.connecting { background: var(--warning); }
 body .status-dot.error { background: var(--error); }
@@ -270,7 +248,6 @@ body .theme-menu, body .context-menu, body .driver-picker-menu {
 }
 body dialog::backdrop {
   background: var(--backdrop-bg);
-  backdrop-filter: blur(5px);
 }
 body .theme-option strong, body .context-menu button, body .driver-option,
 body .database-option, body .database-dialog .dialog-header h2,
@@ -348,33 +325,11 @@ body .redis-console-result, body .redis-console-empty { color: var(--app-muted);
 body .redis-console-result.error { color: var(--error); }
 body .redis-console-input-row textarea { color: var(--app-text); background: var(--input-bg); border-color: var(--app-border); }
 
-/* Results must follow the active palette, including selected and sorted rows. */
-body .db-grid-viewport { color: var(--app-text); background: var(--input-bg); scrollbar-color: var(--app-border) var(--app-panel); }
-body .db-grid-header, body .db-grid-corner, body .db-grid-selector { background: var(--app-panel); border-color: var(--app-border); }
-body .db-grid-sort, body .db-grid-empty, body .db-grid-row-number,
-body .db-grid-null, body .db-grid-sort-indicator { color: var(--app-muted); }
-body .db-grid-column, body .db-grid-row, body .db-grid-cell { border-color: var(--app-border); }
-body .db-grid-row-alternate { background: var(--app-bg); }
-body .db-grid-row:hover, body .db-grid-sort:hover,
-body .db-grid-row:hover .db-grid-selector { background: var(--hover-bg); color: var(--app-text); }
-body .db-grid-row[aria-selected="true"], body .db-grid-row[aria-selected="true"] .db-grid-selector {
-  background: var(--selected-bg); color: var(--app-text);
-}
-body .db-grid-row-number:hover, body .db-grid-row-number[aria-pressed="mixed"] { color: var(--accent-focus); background: var(--hover-bg); }
-body .db-grid-selector .db-grid-row-number[aria-pressed="true"] { background: var(--accent); color: white; font-weight: 600; }
-body .db-grid-row[aria-selected="true"]:hover { background: var(--selected-hover-bg); }
-body .db-grid-number { color: var(--syntax-number); font-variant-numeric: tabular-nums; }
-body .db-grid-boolean { color: var(--syntax-boolean); font-weight: 500; }
-body .db-grid-boolean-true { color: var(--success); }
-body .db-grid-boolean-false { color: var(--app-muted); }
-body .db-grid-cell:focus { background: var(--selected-bg); outline-color: var(--accent-focus); }
-body .db-grid-column[aria-sort] .db-grid-sort-indicator { color: var(--app-muted); }
 body .database-option input, body .database-select-all input { accent-color: var(--accent); }
-body .db-grid-sort:focus-visible, body .db-grid-row-number:focus-visible { outline-color: var(--accent-focus); }
 
-.theme-dark { background: linear-gradient(135deg, #252c3d, #121622); box-shadow: 0 0 0 1px #64748b; }
-.theme-light { background: linear-gradient(135deg, #ffffff, #e6edf7); box-shadow: 0 0 0 1px #64748b; }
-.theme-system { background: linear-gradient(105deg, #f8fafd 49%, #191f2e 51%); box-shadow: 0 0 0 1px #64748b; }
+.theme-dark { background: #202226; box-shadow: 0 0 0 1px #64748b; }
+.theme-light { background: #fff; box-shadow: 0 0 0 1px #64748b; }
+.theme-system { background: linear-gradient(90deg, #fff 50%, #202226 50%); box-shadow: 0 0 0 1px #64748b; }
 
 body .redis-console-input-row{align-items:center;min-height:62px}
 body .redis-console-input-row textarea{height:38px;min-height:38px;max-height:38px;resize:none}
@@ -530,21 +485,21 @@ body .cm-editor.cm-editor .cm-selectionMatch {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 176px;
-  height: 32px;
-  padding: 4px 10px;
+  width: 168px;
+  height: 28px;
+  padding: 3px 8px;
   border: 1px solid var(--app-border);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--input-bg);
   color: var(--app-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   text-align: left;
 }
 #queryTargetIcon { display: flex; flex: none; color: var(--accent-muted); }
 #queryTargetIcon .ui-icon { width: 15px; height: 15px; }
 #querySchemaLabel { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.query-schema-control[data-driver="postgres"] .schema-select-trigger { width: 204px; }
+.query-schema-control[data-driver="postgres"] .schema-select-trigger { width: 190px; }
 .schema-select-trigger > .theme-chevron { flex: none; margin: 0 1px 3px 0; }
 .query-schema-control .schema-select-trigger:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
 .query-schema-control .schema-select-trigger[aria-expanded="true"] { border-color: var(--accent-line); background: var(--selected-bg); }

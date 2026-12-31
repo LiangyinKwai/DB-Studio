@@ -7,9 +7,11 @@
     <link rel="icon" type="image/svg+xml" href="src/favicon.svg" />
     <link rel="icon" type="image/png" href="src/assets/db-studio-icon.png" />
     <link rel="stylesheet" href="src/styles.css" />
-    <link rel="stylesheet" href="src/result-grid.css" />
     <link rel="stylesheet" href="src/themes.css" />
     <link rel="stylesheet" href="src/workspace.css" />
+    <link rel="stylesheet" href="src/start.css" />
+    <link rel="stylesheet" href="src/result-grid.css" />
+    <link rel="stylesheet" href="src/structure.css" />
     <link rel="stylesheet" href="src/redis-workspace.css" />
     <link rel="stylesheet" href="src/app-select.css" />
     <link rel="stylesheet" href="src/redis-key-icons.css" />
@@ -20,22 +22,24 @@
     <link rel="stylesheet" href="src/scrollbars.css" />
     <link rel="stylesheet" href="src/selection.css" />
     <link rel="stylesheet" href="src/ai.css" />
+    <link rel="stylesheet" href="src/dialogs.css" />
   </head>
-  <body>
+  <body class="no-instance no-profiles no-history empty-workspace-mode">
     <div class="app-shell" id="appShell">
       <header class="app-header">
-        <div class="brand">
-          <img class="brand-icon" src="src/assets/db-studio-icon.png" alt="" />
-          Keybay
-          <span class="version">WORKSPACE</span>
+        <div class="header-location">
+          <div class="brand">
+            <img class="brand-icon" src="src/assets/db-studio-icon.png" alt="" />
+            Keybay
+          </div>
+          <div class="header-context" id="headerContext"></div>
         </div>
-        <div class="header-context" id="headerContext">数据库工作区</div>
+        <button class="command-trigger" id="openCommands" type="button" title="快速操作 (⌘ P)" aria-label="快速操作">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>查找操作或连接</span><kbd>⌘ P</kbd>
+        </button>
         <div class="header-actions">
           <button class="quiet-btn draft-save-retry" id="retryDraftSave" type="button" title="SQL 草稿未保存至本机，点击重试；关闭应用前请先保存 SQL 文件备份" hidden>草稿未保存 · 重试</button>
-          <button class="command-trigger" id="openCommands" type="button" title="快速操作 (⌘ P)" aria-label="快速操作">
-            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>快速操作</span><kbd>⌘ P</kbd>
-          </button>
-          <button type="button" id="aiSettings" class="secondary-btn ai-settings-trigger" aria-haspopup="dialog" title="AI 模型设置">AI 模型</button>
+          <button type="button" id="aiSettings" class="quiet-btn" aria-label="AI 模型设置" aria-haspopup="dialog" title="AI 模型设置"></button>
           <div class="theme-picker" id="themePicker">
             <button class="theme-button" id="themeButton" type="button" aria-expanded="false" aria-controls="themeMenu" title="选择界面主题">
               <span class="theme-swatch theme-system" id="themeButtonSwatch" aria-hidden="true"></span><span id="themeButtonLabel">跟随系统</span><span class="theme-chevron" aria-hidden="true"></span>
@@ -73,7 +77,7 @@
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                 </button></div>
               </div>
-              <label class="sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="connectionSearch" type="search" placeholder="查找连接…" aria-label="查找连接" autocomplete="off" /></label>
+              <label class="sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="connectionSearch" type="search" placeholder="查找连接" aria-label="查找连接" autocomplete="off" /></label>
               <div class="connection-list scroll-area" id="connectionList"></div>
             </section>
             <div class="splitter horizontal" id="historySplitter" role="separator" tabindex="0" aria-label="调整连接与最近查询的高度" aria-orientation="horizontal" aria-controls="connectionSection historyPane"><span class="history-resize-grip" aria-hidden="true"></span></div>
@@ -84,7 +88,7 @@
                 </button>
                 <button class="quiet-btn" id="clearHistory" type="button" hidden>清空</button>
               </div>
-              <label class="sidebar-search history-search" id="historySearchBox" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="historySearch" type="search" placeholder="搜索 SQL、Redis 命令或连接…" aria-label="搜索最近查询" autocomplete="off" /></label>
+              <label class="sidebar-search history-search" id="historySearchBox" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="historySearch" type="search" placeholder="搜索查询或命令" title="按 SQL、Redis 命令或连接搜索" aria-label="搜索最近查询" autocomplete="off" /></label>
               <div class="recent-queries scroll-area" id="recentQueries" hidden></div>
             </section>
           </div>
@@ -138,7 +142,7 @@
               id="objectSearch"
               aria-label="搜索数据库、Schema 或对象"
               type="search"
-              placeholder="搜索数据库、Schema 或对象…"
+              placeholder="筛选对象"
               autocomplete="off"
             /><kbd title="聚焦对象树筛选">⌘ ⇧ K</kbd></label
           >
@@ -164,11 +168,12 @@
               aria-label="工作区标签"
             ></div>
             <button
-              class="icon-btn add-tab"
+              class="icon-btn add-tab" type="button"
               id="addQueryTab" aria-label="新建查询"
               title="新建查询 (⌘ T)"
             >
               <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span id="welcomeQuery"><span id="welcomeQueryLabel">新建查询</span></span><kbd>⌘ T</kbd>
             </button>
             <button class="icon-btn" id="showWorkspaceTabs" type="button" title="查看所有标签" aria-label="查看所有标签" aria-haspopup="dialog" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           </div>
@@ -199,9 +204,9 @@
             ><button class="quiet-btn" id="commitTransaction" type="button" title="提交当前写入事务" disabled>提交</button
             ><button class="quiet-btn" id="rollbackTransaction" type="button" title="回滚当前写入事务" disabled>回滚</button
             ><span class="toolbar-spacer"></span
-            ><button class="quiet-btn" id="formatQuery">格式化</button
-            ><button class="quiet-btn" id="importSql">打开</button
-            ><button class="quiet-btn" id="saveSql">保存</button
+            ><button class="quiet-btn" id="formatQuery" title="格式化 SQL" aria-label="格式化 SQL"><span>格式化</span></button
+            ><button class="quiet-btn" id="importSql" title="打开 SQL 文件 (⌘ O)" aria-label="打开 SQL 文件"><span>打开</span></button
+            ><button class="quiet-btn" id="saveSql" title="保存 SQL 文件 (⌘ S)" aria-label="保存 SQL 文件"><span>保存</span></button
             ><input type="file" id="sqlFile" accept=".sql,.txt" hidden />
           </div>
           <div class="query-target-feedback" id="queryTargetDetail" role="status" hidden></div>
@@ -262,15 +267,28 @@
                 <div class="paging-progress" aria-hidden="true"></div>
                 <div class="empty-state" id="resultEmpty">
                   <div class="empty-symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><ellipse cx="24" cy="12.5" rx="13.5" ry="5.5" fill="currentColor" fill-opacity=".14" stroke="none"/><ellipse cx="24" cy="12.5" rx="13.5" ry="5.5"/><ellipse cx="24" cy="12.5" rx="7.2" ry="2.4"/><path d="M10.5 12.5v11.5c0 3 6 5.5 13.5 5.5s13.5-2.5 13.5-5.5V12.5M10.5 24v11.5c0 3 6 5.5 13.5 5.5s13.5-2.5 13.5-5.5V24"/></svg></div>
-                  <div class="welcome-eyebrow">YOUR DATA, IN FOCUS</div>
-                  <h2>从一个查询开始</h2>
-                  <p>连接数据库，或从对象树打开一张表。</p>
-                  <div class="empty-actions" id="emptyActions"><button class="primary-btn" id="welcomeConnect" type="button">＋ 新建连接</button><button class="secondary-btn" id="welcomeQuery" type="button"><span id="welcomeQueryLabel">新建查询</span> <kbd>⌘ T</kbd></button></div>
-                  <div class="welcome-features" id="welcomeFeatures"><span>PostgreSQL</span><span>MySQL</span><span>Redis</span></div>
+                  <h2>查询结果</h2>
+                  <p></p>
+                  <div id="workspaceStart" class="workspace-start" hidden>
+                    <section class="start-tools" aria-labelledby="startTitle">
+                      <div class="start-identity">
+                        <span id="startIcon" aria-hidden="true"></span>
+                        <div><h2 id="startTitle">Keybay</h2><div id="startDetail"></div></div>
+                      </div>
+                      <div id="startActions" class="start-actions">
+                        <button type="button" id="startSelectConnection" hidden>选择连接</button>
+                        <button type="button" id="startOpenFile">打开 SQL 文件<kbd>⌘ O</kbd></button>
+                        <button type="button" id="startFindObject" hidden>快速打开对象<kbd>⌘ K</kbd></button>
+                        <button type="button" id="startCommands">快速操作<kbd>⌘ P</kbd></button>
+                        <button type="button" id="startShortcuts">键盘快捷键<kbd>?</kbd></button>
+                      </div>
+                    </section>
+                    <section id="startConnections" aria-labelledby="startConnectionTitle">
+                      <h2 id="startConnectionTitle">新建连接</h2>
+                      <div id="startDrivers"></div>
+                    </section>
+                  </div>
                   <button class="quiet-btn empty-next" id="emptyNextAction" type="button" hidden>开始编写 SQL</button>
-                  <span class="empty-shortcuts"
-                    ><kbd>⌘ T</kbd> <span id="welcomeShortcutLabel">新建查询</span> <kbd>⌘ ↵</kbd> 执行</span
-                  >
                 </div>
                 <div id="resultGrid" hidden></div>
                 <div
@@ -315,7 +333,7 @@
           </div>
           <section class="redis-console" id="redisConsolePanel" hidden aria-label="Redis 命令工作区">
             <div class="redis-workspace-toolbar">
-              <div class="redis-workspace-title"><span class="redis-workspace-mark" aria-hidden="true">R</span><strong>命令工作区</strong><span class="redis-target-label" id="redisConsoleContext"><span id="redisConsoleConnection"></span><select id="redisConsoleDatabase" aria-label="切换命令台逻辑库"></select></span></div>
+              <div class="redis-workspace-title"><span class="redis-workspace-mark" id="redisMark" aria-hidden="true"></span><strong>命令台</strong><span class="redis-target-label" id="redisConsoleContext"><span id="redisConsoleConnection"></span><select id="redisConsoleDatabase" aria-label="切换命令台逻辑库"></select></span></div>
               <div class="redis-workspace-actions"><button class="quiet-btn" id="redisClearEditor" type="button">清空输入</button><button class="secondary-btn" id="redisScanStop" type="button" hidden>停止扫描</button><button class="primary-btn" id="redisConsoleRun" type="button">执行 <kbd>⌘ ↵</kbd></button><button class="icon-btn" id="closeRedisConsole" type="button" title="关闭命令工作区" aria-label="关闭命令工作区">×</button></div>
             </div>
             <div class="redis-command-editor-shell"><div id="redisCommandEditor"></div></div>
@@ -340,7 +358,6 @@
       <form id="connectionForm">
         <div class="dialog-header">
           <div>
-            <div class="eyebrow">DATABASE CONNECTION</div>
             <h2 id="connectionTitle">新建连接</h2>
           </div>
           <button class="icon-btn" id="closeConnection" aria-label="关闭连接设置" type="button">×</button>
@@ -457,7 +474,7 @@
       <form method="dialog" id="databasePickerForm">
         <div class="dialog-header database-picker-header">
           <div>
-            <div class="eyebrow">DATABASE VISIBILITY</div>
+            <div class="eyebrow">对象浏览器</div>
             <h2>显示的数据库</h2>
           </div>
           <button class="icon-btn" id="closeDatabasePicker" aria-label="关闭数据库选择" type="button">×</button>
@@ -479,8 +496,8 @@
       <form method="dialog" id="schemaPickerForm">
         <div class="dialog-header database-picker-header">
           <div>
-            <div class="eyebrow">SCHEMA VISIBILITY</div>
-            <h2>显示的 schema</h2>
+            <div class="eyebrow">对象浏览器</div>
+            <h2>显示的 Schema</h2>
             <small id="schemaPickerDatabaseName"></small>
           </div>
           <button class="icon-btn" id="closeSchemaPicker" aria-label="关闭 Schema 选择" type="button">×</button>
@@ -655,7 +672,7 @@
         <label id="redisCreateScoreRow" hidden>分数<input id="redisCreateScore" type="number" step="any" value="0" required /></label>
         <label><span id="redisCreateValueLabel">值</span><textarea id="redisCreateValue" rows="3" placeholder="输入内容，允许空字符串" spellcheck="false"></textarea><small class="form-note" id="redisCreateValueHint">文本、数字或 JSON，按原文保存。</small></label>
         <label>有效期（秒）<input id="redisCreateTtl" type="number" min="0" max="2147483647" step="1" value="0" required /><small class="form-note">0 表示永久保留。</small></label>
-        <div class="dialog-feedback" id="redisCreateFeedback" role="status"></div>
+        <div class="dialog-feedback error" id="redisCreateFeedback" role="status"></div>
         <div class="dialog-actions"><span class="toolbar-spacer"></span><button class="secondary-btn" id="cancelRedisCreate" type="button">取消</button><button class="primary-btn" id="applyRedisCreate" type="submit">创建</button></div>
       </form>
     </dialog>
@@ -669,7 +686,7 @@
         <label>新 Key 名称<input id="redisRenameInput" autocomplete="off" spellcheck="false" required /></label>
         <label class="redis-checkbox-row" id="redisCopyTtlRow" hidden><input type="checkbox" id="redisCopyTtl" checked />保留原 Key 的剩余有效期</label>
         <p class="form-note" id="redisRenameHint">目标 Key 已存在时不会覆盖。</p>
-        <div class="dialog-feedback" id="redisRenameFeedback" role="status"></div>
+        <div class="dialog-feedback error" id="redisRenameFeedback" role="status"></div>
         <div class="dialog-actions"><span class="toolbar-spacer"></span><button class="secondary-btn" id="cancelRedisRename" type="button">取消</button><button class="primary-btn" id="applyRedisRename" type="submit">确认重命名</button></div>
       </form>
     </dialog>
@@ -677,7 +694,6 @@
       <form id="mutationForm">
         <div class="dialog-header">
           <div>
-            <div class="eyebrow">TABLE DATA</div>
             <h2 id="mutationTitle">编辑数据</h2>
           </div>
           <button class="icon-btn" id="closeMutation" aria-label="关闭数据编辑" type="button">×</button>
@@ -693,9 +709,31 @@
       </form>
     </dialog>
     <dialog id="shortcutsModal" class="shortcuts-dialog" aria-labelledby="shortcutsTitle">
-      <div class="dialog-header"><div><div class="eyebrow">WORK FASTER</div><h2 id="shortcutsTitle">键盘快捷键</h2></div><button class="icon-btn" id="closeShortcuts" type="button" aria-label="关闭快捷键">×</button></div>
-      <dl class="shortcut-list"><div><dt>快速操作 / 切换标签与连接</dt><dd><kbd>⌘ P</kbd></dd></div><div><dt>新建查询或 Redis 命令台</dt><dd><kbd>⌘ T</kbd></dd></div><div><dt>执行 SQL 或 Redis 命令（支持选区）</dt><dd><kbd>⌘ ↵</kbd></dd></div><div><dt>快速打开表 / Redis Key</dt><dd><kbd>⌘ K</kbd></dd></div><div><dt>搜索并定位结果列</dt><dd><kbd>⌘ J</kbd></dd></div><div><dt>筛选左侧对象树</dt><dd><kbd>⌘ ⇧ K</kbd></dd></div><div><dt>保存表修改 / SQL 文件</dt><dd><kbd>⌘ S</kbd></dd></div><div><dt>搜索编辑器内容</dt><dd><kbd>⌘ F</kbd></dd></div><div><dt>在已聚焦的标签之间移动</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div><div><dt>打开选中单元格</dt><dd><kbd>Enter</kbd></dd></div><div><dt>编辑单元格</dt><dd><kbd>F2</kbd></dd></div><div><dt>单元格操作 / 查看详情</dt><dd><kbd>Shift F10</kbd></dd></div></dl>
-      <p class="form-note">方向键切换需先聚焦查询标签。Windows / Linux 使用 Ctrl 代替 ⌘。</p>
+      <div class="dialog-header"><div><h2 id="shortcutsTitle">键盘快捷键</h2></div><button class="icon-btn" id="closeShortcuts" type="button" aria-label="关闭快捷键">×</button></div>
+      <div class="shortcut-groups">
+        <section aria-labelledby="shortcutWorkspace"><h3 id="shortcutWorkspace">工作区</h3>
+          <dl class="shortcut-list">
+            <div><dt>查找操作、标签或连接</dt><dd><kbd>⌘ P</kbd></dd></div>
+            <div><dt>新建查询或命令台</dt><dd><kbd>⌘ T</kbd></dd></div>
+            <div><dt>打开表或 Redis Key</dt><dd><kbd>⌘ K</kbd></dd></div>
+            <div><dt>筛选对象或查找连接</dt><dd><kbd>⌘ ⇧ K</kbd></dd></div>
+            <div><dt>在标签栏中切换标签</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+            <div><dt>查看快捷键</dt><dd><kbd>?</kbd></dd></div>
+          </dl>
+        </section>
+        <section aria-labelledby="shortcutEditor"><h3 id="shortcutEditor">编辑器与结果表</h3>
+          <dl class="shortcut-list">
+            <div><dt>打开 SQL 文件</dt><dd><kbd>⌘ O</kbd></dd></div>
+            <div><dt>执行语句或选区</dt><dd><kbd>⌘ ↵</kbd></dd></div>
+            <div><dt>保存表修改或 SQL 文件</dt><dd><kbd>⌘ S</kbd></dd></div>
+            <div><dt>在编辑器中查找</dt><dd><kbd>⌘ F</kbd></dd></div>
+            <div><dt>定位结果列</dt><dd><kbd>⌘ J</kbd></dd></div>
+            <div><dt>打开单元格</dt><dd><kbd>Enter</kbd></dd></div>
+            <div><dt>编辑单元格</dt><dd><kbd>F2</kbd></dd></div>
+            <div><dt>单元格菜单</dt><dd><kbd>Shift F10</kbd></dd></div>
+          </dl>
+        </section>
+      </div>
     </dialog>
     <div class="context-menu result-more-menu" id="resultMoreMenu" role="menu" aria-label="导出与复制" hidden>
       <button id="exportWholeTable" type="button" role="menuitem" hidden disabled>导出整表…</button>

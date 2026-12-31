@@ -86,3 +86,24 @@ test('Redis TYPE metadata is scoped to its cached DB and participates in type fi
   assert.deepEqual(searchQuickOpenEntries(entries, 'db:1 type:hash').matches.map(item => item.entry.database), [1]);
   assert.equal(searchQuickOpenEntries(entries, 'db:0 type:hash').total, 0);
 });
+
+test('Redis database qualifiers select the complete DB number without matching other stores', () => {
+  const keys = [10, 1, 11].map(database => ({ ...entries[4], database }));
+  for (const query of ['db:1', 'db:DB1', 'db:"DB 1"']) {
+    assert.deepEqual(searchQuickOpenEntries(keys, query).matches.map(({entry}) => entry.database), [1]);
+  }
+  assert.equal(searchQuickOpenEntries(keys, 'db:0').total, 0);
+  assert.equal(searchQuickOpenEntries(entries, 'db:sho').total, 3);
+});
+
+test('opening quick search with an empty query does not traverse all table metadata', () => {
+  const huge = Array.from({ length: 500 }, (_, index) => ({
+    name: 'table_' + index,
+    get columns() { assert.fail('empty search read column metadata'); },
+  }));
+  const { matches, total, truncated } = searchQuickOpenEntries(huge, ' ', { limit: 35 });
+  assert.equal(total, 500);
+  assert.equal(truncated, true);
+  assert.equal(matches.length, 35);
+  assert.equal(matches.at(-1).entry, huge[34]);
+});

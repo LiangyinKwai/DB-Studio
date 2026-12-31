@@ -132,6 +132,24 @@ const identifier = (name, mysql) => {
   const q = mysql ? '`' : '"';
   return q + name.replaceAll(q, q + q) + q;
 };
+// Preserve the exact row reference so validation can lead back to the
+// offending input even after a move, a soft deletion or a tab switch.
+function columnName(row, mysql, names, originals) {
+  try {
+    if (!row.name?.trim() && row.name !== row.original?.name) throw new Error('字段名不能为空');
+    if (!mysql && row.name !== row.original?.name && new TextEncoder().encode(row.name).length > 63) {
+      throw new Error('字段名不能超过 63 字节，过长的名称会被 PostgreSQL 截断');
+    }
+    const quoted = identifier(row.name, mysql);
+    const key = mysql ? row.name.toLowerCase() : row.name;
+    if (names.has(key)) throw new Error(`字段名重复：${row.name}`);
+    if (row.name !== row.original?.name && originals?.has(row.name)) throw new Error(`字段名 ${row.name} 已存在，请分步改名或删除后再添加`);
+    names.add(key);
+    return quoted;
+  } catch (error) {
+    throw Object.assign(error, { column: row, field: 'name' });
+  }
+}
 const literal = (value, mysql, sqlMode) => {
   if (mysql) return mysqlCommentLiteral(value, sqlMode);
   const text = String(value);
@@ -170,13 +188,7 @@ export function buildStructurePlan(details, rows, driver = 'postgres', tableComm
   const kept = rows.filter((row) => !row.removed);
   const nativeColumns = mysql ? mysqlColumns(details) : null;
   if (!kept.length) throw new Error('请至少保留一个字段');
-  for (const row of kept) {
-    q(row.name);
-    const key = mysql ? row.name.toLowerCase() : row.name;
-    if (names.has(key)) throw new Error(`字段名重复：${row.name}`);
-    names.add(key);
-    if (row.name !== row.original?.name && originals.has(row.name)) throw new Error(`字段名 ${row.name} 已存在，请分步改名或删除后再添加`);
-  }
+  for (const row of kept) columnName(row, mysql, names, originals);
   const statements = [];
   const clauses = [];
   const alter = (clause) => mysql ? clauses.push(clause) : statements.push(`ALTER TABLE ${table} ${clause};`);
@@ -260,11 +272,7 @@ export function buildCreateTablePlan({ schema, name, charset, collation, comment
   if (primary.length && keys?.constraints.some(row => row.kind === 'primary_key' && !row.removed)) throw new Error('每张表只能有一个主键');
   if (mysql && columns.filter(row => row.identity).length > 1) throw new Error('MySQL 只允许一个自增字段');
   const definitions = columns.map(row => {
-    if (!row.name?.trim()) throw new Error('字段名不能为空');
-    const key = mysql ? row.name.toLowerCase() : row.name;
-    if (names.has(key)) throw new Error(`字段名重复：${row.name}`);
-    names.add(key);
-    const column = q(row.name);
+    const column = columnName(row, mysql, names);
     const type = fragment(row.dataType, `${row.name} 的类型`, { type: true, mysql });
     if (row.primaryKey && row.nullable) throw new Error(`主键 ${row.name} 不能设为可空`);
     const value = (row.defaultValue || '').trim();
@@ -349,10 +357,21 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   const previewTitle = node('summary', '', 'SQL 预览'); previewBox.append(previewTitle);
   const preview = node('pre'); previewBox.append(preview);
   const validation = node('p', 'structure-validation');
+  validation.id = `${typePopup.id}-validation`;
   validation.setAttribute('role', 'status');
   validation.hidden = true;
   const feedback = node('p', 'dialog-feedback'); feedback.setAttribute('role', 'status');
   const footer = node('div', 'structure-editor-footer');
+  const locate = node('button', 'quiet-btn locate-field', '定位字段');
+  locate.type = 'button'; locate.hidden = true;
+  let invalidInput;
+  locate.addEventListener('click', () => {
+    if (!invalidInput?.isConnected) return;
+    form.querySelector('[role="tab"][id$="-fields-tab"]').click();
+    invalidInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    invalidInput.focus({ preventScroll: true });
+    invalidInput.select();
+  });
   const cancel = node('button', 'secondary-btn', '取消'); cancel.type = 'button';
   const submit = node('button', 'primary-btn', create ? '创建表' : '保存'); submit.type = 'submit';
   const naming = node('div', 'connection-form structure-table-naming'); naming.hidden = !create;
@@ -373,7 +392,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     characterOptions.append(node('summary', '', '字符集与排序规则'), characterPicker.element);
     naming.append(characterOptions);
   }
-  footer.append(cancel, submit);
+  footer.append(locate, cancel, submit);
   form.append(header, target);
   const fieldsPanel = node('div', 'structure-fields-panel');
   if (create) fieldsPanel.append(naming);
@@ -385,7 +404,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   const keyEditors = (sqlite && !create ? ['indexes'] : ['indexes', 'constraints']).map(id => ({
     id,
     label: id === 'indexes' ? '索引' : '约束',
-    editor: createStructureKeyEditor(keys[id], rows, driver, id, () => update(), { create }),
+    editor: createStructureKeyEditor(keys[id], rows, driver, id, () => { feedback.textContent = ''; update(); }, { create }),
   }));
   mountStructureTabs(form, [
     { id: 'fields', label: '字段', content: fieldsPanel },
@@ -527,10 +546,14 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     syncCommentControls();
     syncCreateControls();
     for (const { editor } of keyEditors) editor.update();
+    invalidInput?.removeAttribute('aria-invalid');
+    invalidInput?.removeAttribute('aria-describedby');
+    invalidInput = null;
     try {
       if (create) {
         const invalid = rows.find(row => row.defaultError || row.typeParameterError);
-        if (invalid) throw new Error(`${invalid.name || '新字段'}：${invalid.typeParameterError || invalid.defaultError}`);
+        if (invalid) throw Object.assign(new Error(`${invalid.name || '新字段'}：${invalid.typeParameterError || invalid.defaultError}`),
+          { column: invalid, field: invalid.typeParameterError ? 'dataType' : 'defaultValue' });
       }
       plan = create ? buildCreateTablePlan({ ...details, comment: tableComment, name: nameInput.value || '<表名>', ...(characterPicker?.value() || {}) }, rows, driver, keys) : buildStructurePlan(details, rows, driver, tableComment, keys);
       setSelectableText(preview, plan.sql || '尚未修改结构');
@@ -539,12 +562,19 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
       submit.disabled = busy || !plan.sql || (create && !nameInput.value.trim());
     } catch (error) {
       plan = null;
+      if (error.column) {
+        invalidInput = tbody.children[rows.indexOf(error.column)]?.querySelector(`[data-field="${error.field}"]`);
+        invalidInput?.setAttribute('aria-invalid', 'true');
+        invalidInput?.setAttribute('aria-describedby', validation.id);
+      }
       setSelectableText(preview, error.message);
       validation.textContent = error.message;
       validation.hidden = false;
       submit.disabled = true;
-      count.textContent = '';
+      count.textContent = `${rows.filter(row => !row.removed).length} 个字段`;
     }
+    locate.hidden = !invalidInput;
+    previewBox.classList.toggle('invalid', !plan);
     for (const [index, row] of rows.entries()) {
       const tr = tbody.children[index];
       if (!tr) continue;
@@ -557,7 +587,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
       }
     }
   };
-  characterPicker?.element.addEventListener('change', () => update());
+  characterPicker?.element.addEventListener('change', () => { feedback.textContent = ''; update(); });
   nameInput.addEventListener('input', () => { feedback.textContent = ''; update(); });
   tableCommentInput.addEventListener('input', () => { tableComment = tableCommentInput.value; feedback.textContent = ''; update(); });
   const renderRows = () => {
@@ -640,6 +670,11 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
             update(); return;
           }
           row[key] = checkbox ? input.checked : input.value; feedback.textContent = '';
+          if (key === 'name') {
+            for (const control of tr.querySelectorAll('input[data-field]')) {
+              labelControl(control, `${row.name || '新字段'} · ${fieldLabels[control.dataset.field]}`);
+            }
+          }
           if (key === 'primaryKey') {
             if (row.primaryKey) row.nullable = false;
             const nullable = tr.querySelector('[data-field="nullable"]');
@@ -724,7 +759,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
           for (const value of ['', '0', '1', 'FALSE', 'TRUE', 'CURRENT_TIMESTAMP']) { const option = node('option', '', value || '常用值'); option.value = value; presets.append(option); }
           presets.addEventListener('change', () => {
             if (!presets.value) return;
-            row.defaultInput = presets.value; defaultSql(row); presets.value = ''; update(); input.focus();
+            row.defaultInput = presets.value; defaultSql(row); presets.value = ''; feedback.textContent = ''; update(); input.focus();
           });
           valueRow.append(input, presets); wrapper.append(mode, valueRow); td.append(wrapper);
           controls.defaultMode = mode; controls.defaultInput = input; controls.defaultValueRow = valueRow; controls.presets = presets;
@@ -754,8 +789,17 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
         tr.append(td);
       }
       const td = node('td'); const remove = node('button', 'quiet-btn', row.removed ? '撤销删除' : '删除'); remove.type = 'button';
+      remove.dataset.removeColumn = '';
       if (sqlite && row.original?.primaryKey) { remove.disabled = true; remove.title = 'SQLite 不能直接删除主键字段'; }
-      remove.addEventListener('click', () => { if (row.original) row.removed = !row.removed; else rows.splice(index, 1); renderRows(); });
+      remove.addEventListener('click', () => {
+        if (row.original) row.removed = !row.removed;
+        else rows.splice(index, 1);
+        feedback.textContent = '';
+        renderRows();
+        // Avoid focusing a neighbouring delete button after removing a draft.
+        const target = tbody.children[index] || tbody.lastElementChild;
+        (target?.querySelector(row.original ? '[data-remove-column]' : '[data-field="name"]:enabled') || add).focus();
+      });
       if (canReorder && !row.removed) {
         const actions = node('div', 'structure-column-order');
         const activeIndex = activeRows.indexOf(row);
@@ -784,6 +828,7 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
     update();
   };
   add.addEventListener('click', () => {
+    feedback.textContent = '';
     const row = { name: '', dataType: sqlite ? 'TEXT' : driver === 'mysql' ? 'varchar(255)' : 'text', nullable: true, defaultValue: '', comment: '' };
     rows.push(create ? newCreateRow(row) : row);
     renderRows(); tbody.lastElementChild.querySelector('input').focus();
@@ -807,14 +852,18 @@ export function openStructureEditor({ details, driver, targetLabel, onApply, onC
   dialog.addEventListener('scroll', positionTypeMenu, { passive: true });
   window.addEventListener('resize', positionTypeMenu);
   close.addEventListener('click', dismiss); cancel.addEventListener('click', dismiss);
-  dialog.addEventListener('cancel', (event) => { event.preventDefault(); void dismiss(); });
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    if (!typePopup.hidden) closeTypeMenu();
+    else void dismiss();
+  });
   dialog.addEventListener('close', () => { closeTypeMenu(); commentEditor?.destroy(); window.removeEventListener('resize', positionTypeMenu); dialog.remove(); onClose(); }, { once: true });
   form.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Enter') return;
     if (event.target.matches('input[type="text"], input[type="number"]')) event.preventDefault();
   });
   form.addEventListener('submit', async (event) => {
-    event.preventDefault(); if (busy || !plan?.sql) return;
+    event.preventDefault(); if (busy || submit.disabled || !plan?.sql) return;
     busy = true;
     const fields = [...dialog.querySelectorAll('input, textarea, select, button')].map((element) => [element, element.disabled]);
     for (const [element] of fields) element.disabled = true;
