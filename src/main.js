@@ -46,7 +46,7 @@ import {
 } from "./query-history.js";
 import { resolveSaveOutcome } from "./save-outcome.js";
 import { isQueryCancellation } from "./query-status.js";
-import { canHandleGlobalShortcut, initKeyboardNavigation } from "./keyboard-shortcuts.js";
+import { canHandleGlobalShortcut, editorSearchPhrases, initKeyboardNavigation } from "./keyboard-shortcuts.js";
 import { isCurrentConnectionRequest } from "./request-state.js";
 import { initWorkspaceLayout } from "./workspace-layout.js";
 import { buildCompletionSchema, catalogCompletionSource, matchingColumns, sqlCompletionNamespaces, objectMatchesSearch, queryStructureObjects } from "./sql-catalog.js";
@@ -92,7 +92,7 @@ import { objectActionPlan, clearTablePlan } from "./object-actions.js";
 import { createObjectQuickOpen, collectQuickOpenEntries } from './object-quick-open.js';
 import { createColumnNavigator } from './column-navigator.js';
 import { summarizeWorkspaceAttention } from './workspace-attention.js';
-import { formatShortcut } from './shortcut-labels.js';
+import { shortcutLabel as shortcut } from './shortcut-labels.js';
 import { redisKeyTypePresentation, redisKeyIcon } from './redis-key-icons.js';
 import { mergeRedisKeyPage, redisPageKeyType, redisKeyLabel } from './redis-key-metadata.js';
 import { createValueReader, valueMetricsLabel, valueReaderSource, inspectorSourceValue } from './value-reader.js';
@@ -107,10 +107,8 @@ import { createConnectionGroups } from "./connection-groups-ui.js";
 import { initConnectionReorder, moveConnection, orderConnections, readConnectionOrder, saveConnectionOrder } from "./connection-order.js";
 import { isRoutine, isSystemDatabase, orderedObjectGroups, syncTreeToggle, setTreeRowExpanded, treeBranchForDoubleClick, navigateTreeRows } from "./object-tree.js";
 
-const shortcutPlatform = navigator.userAgentData?.platform || navigator.platform || '';
 const refreshIcon = '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>';
 const canViewObjectDdl = object => ['table', 'partitioned_table', 'view', 'materialized_view', 'function', 'procedure', 'sequence', 'event'].includes(object?.kind);
-function shortcut(label) { return formatShortcut(String(label || '').replaceAll('⌘/Ctrl', '⌘'), shortcutPlatform); }
 const invoke = window.__TAURI__?.core?.invoke;
 const refs = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((node) => [node.id, node]),
@@ -1091,6 +1089,7 @@ function makeEditorState(tab) {
     doc: tab.sql,
     extensions: [
       EditorView.contentAttributes.of({ "aria-label": "SQL 查询编辑器" }),
+      EditorState.phrases.of(editorSearchPhrases),
       failedStatementMark,
       placeholder("在此编写 SQL…"),
       syntaxHighlighting(
@@ -1149,6 +1148,25 @@ function makeEditorState(tab) {
         },
         ".cm-activeLine": { backgroundColor: "var(--editor-line-bg)" },
         ".cm-placeholder": { color: "var(--app-muted)", fontStyle: "normal" },
+        ".cm-panel.cm-search": {
+          display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 6px",
+          padding: "7px 36px 7px 10px", fontSize: "12px", lineHeight: "1.4",
+          fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+          "& > br": { flexBasis: "100%", height: "0" },
+          "& input.cm-textfield, & button.cm-button": {
+            height: "27px", margin: "0", padding: "3px 7px", font: "inherit", borderRadius: "4px",
+          },
+          "& input.cm-textfield": { width: "clamp(100px, 24%, 200px)" },
+          "& label": { display: "inline-flex", alignItems: "center", gap: "3px", margin: "0", fontSize: "12px" },
+          "& input[type=checkbox]": {
+            flex: "none", width: "14px", height: "14px", margin: "0", verticalAlign: "middle",
+          },
+          "& button[name=close]": {
+            top: "8px", right: "6px", width: "25px", height: "25px",
+            fontSize: "18px", borderRadius: "4px", color: "var(--app-muted)",
+          },
+          "& button:hover": { backgroundColor: "var(--hover-bg)" },
+        },
         ".cm-activeLineGutter": {
           backgroundColor: "transparent",
           color: "var(--app-text)",
@@ -1257,11 +1275,13 @@ const sqlFormatter = createSqlFormatter({
 
 const connectionGroups = createConnectionGroups({
   list: refs.connectionList, button: refs.manageConnectionGroups,
+  filter: refs.connectionSearch,
+  driverIcon, onNew: group => openNewConnection(null, group),
   getProfiles: () => state.profiles, onChange: () => renderConnections(),
   onError: error => showToast(`分组保存失败：${errorText(error)}`, 'error'),
 });
-function openNewConnection(driver) {
-  fillConnection();
+function openNewConnection(driver, group = "") {
+  fillConnection(null, group);
   if (driver) setConnectionDriver(driver);
   refs.connectionModal.showModal();
   refs.connectionName.focus();
@@ -1272,7 +1292,15 @@ function focusConnections() {
   refs.connectionSearch.focus();
   refs.connectionSearch.select();
 }
-const workspaceStart = createWorkspaceStart({ refs, driverIcon, openNewConnection, selectConnection: focusConnections });
+const workspaceStart = createWorkspaceStart({
+  refs, driverIcon, openNewConnection, selectConnection: focusConnections,
+  openHistory() {
+    workspaceLayout.showPane("connections");
+    if (refs.toggleHistory.getAttribute("aria-expanded") !== "true") refs.toggleHistory.click();
+    refs.historySearch.focus();
+    refs.historySearch.select();
+  },
+});
 
 function renderConnections() {
   const query = refs.connectionSearch.value;
@@ -1292,7 +1320,7 @@ function renderConnections() {
         const toggleLabel = status === "connected" ? "断开连接" : status === "connecting" ? "连接中" : "连接";
         const toggleIcon = connectionStateIcon;
         const description = `${driver} · ${connectionEndpoint(profile)}${profile.database && profile.driver !== "sqlite" ? ` / ${profile.database}` : ""}`;
-        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.provider || profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.provider || profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}</span> · ${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">${moreDotsIcon}</button></div>`;
+        return `<div class="connection-card ${profile.id === state.activeConnectionId ? "selected" : ""}" data-driver="${escapeHtml(profile.provider || profile.driver || "postgres")}" data-connection-card="${escapeHtml(profile.id)}"><button class="connection-select" data-connection-id="${escapeHtml(profile.id)}" title="${escapeHtml(description)} · 拖动排序；Alt+↑/↓ 移动" aria-label="${escapeHtml(profile.name)}，${driver}，${statusLabel}" ${profile.id === state.activeConnectionId ? 'aria-current="true"' : ''}><span class="connection-icon connection-driver-icon">${driverIcon(profile.provider || profile.driver)}</span><span class="connection-copy"><strong>${escapeHtml(profile.name)}</strong><small><span class="connection-state-label" data-status="${status}">${statusLabel}<span aria-hidden="true"> · </span></span>${driver}</small></span></button><button class="icon-btn connection-toggle" data-connection-toggle="${escapeHtml(profile.id)}" data-status="${status}" title="${toggleLabel}" aria-label="${toggleLabel}：${escapeHtml(profile.name)}" aria-pressed="${status === "connected"}" ${status === "connecting" ? "disabled" : ""}>${toggleIcon}</button><button class="icon-btn connection-edit" data-edit-id="${escapeHtml(profile.id)}" title="编辑连接" aria-label="编辑连接：${escapeHtml(profile.name)}">${moreDotsIcon}</button></div>`;
       }, query);
   refs.connectionMode.textContent = state.activeConnectionId
     ? {
@@ -1305,6 +1333,7 @@ function renderConnections() {
   refs.statusDot.className = `status-dot ${state.connectionStatuses[state.activeConnectionId] || ""}`;
   const active = state.profiles.find((p) => p.id === state.activeConnectionId);
   document.body.classList.toggle("no-instance", !active);
+  workspaceLayout.setHasObjects(Boolean(active));
   const isRedis = active?.driver === "redis";
   refs.newRedisKey.hidden = !isRedis;
   refs.newRedisKey.disabled = state.connectionStatuses[state.activeConnectionId] !== "connected";
@@ -1315,8 +1344,9 @@ function renderConnections() {
   refs.addQueryTab.setAttribute("aria-label", actionLabel);
   refs.welcomeQueryLabel.textContent = actionLabel;
   const activeDriverLabel = driverName(active);
+  const folder = active && connectionGroups.groupFor(active.id) ? connectionGroups.nameFor(active.id) : "";
   refs.headerContext.textContent = active
-    ? `${active.name} · ${activeDriverLabel}`
+    ? `${folder ? folder + " / " : ""}${active.name} · ${activeDriverLabel}`
     : "";
   refs.headerContext.title = refs.headerContext.textContent;
   const host = active?.sqlitePath || active?.host || "";
@@ -2673,6 +2703,7 @@ function renderHistory() {
   document.body.classList.toggle("no-history", !state.history.length);
   refs.clearHistory.disabled = !state.history.length;
   refs.historySearch.disabled = !state.history.length;
+  refs.startHistory.hidden = !state.activeConnectionId || !state.history.length;
   refs.historyCount.textContent = query.trim() ? `${entries.length}/${state.history.length}` : String(state.history.length);
   refs.recentQueries.innerHTML = entries.length
     ? entries.map(({ entry, index }) => {
@@ -3511,7 +3542,7 @@ function renderOutput() {
     if (button.dataset.exportFormat === "sql") button.title = transferTable ? "导出 INSERT 语句" : "请从数据表导出 SQL";
   });
   refs.dataImportButton.disabled = !tab.connectionId || !["postgres", "mysql", "sqlite"].includes(transferDriver) || Boolean(tab.running || tab.paging || tab.refreshing || cellWritePending(tab));
-  refs.dataImportButton.title = ['sqlite', 'mysql'].includes(transferDriver) && transferTable ? '智能导入 · 字段映射与副本预演' : '导入数据';
+  refs.dataImportButton.title = ['sqlite', 'mysql'].includes(transferDriver) && transferTable ? '导入数据 · 字段映射与副本预演' : '导入数据';
   refs.dataImportMenu.querySelectorAll('[data-import-format]').forEach(button => {
     button.disabled = button.dataset.importFormat !== "sql" && (!transferTable || tab.mode !== "write" || tab.result.transactionRolledBack || tab.result.transactionOutcomeUnknown);
   });
@@ -3593,7 +3624,7 @@ async function showReferencedStructure() {
     const { referenced, unresolved } = queryReferences(tab, text, data);
     if (referenced.length === 1 && !unresolved.length && !data.objectError) return void openObjectStructureTab(referenced[0], tab.connectionId);
     if (data.objectError) showToast(`部分表列表读取失败：${data.objectError}`, "error");
-    else if (referenced.length > 1) showToast(`当前 SQL 引用了 ${referenced.length} 张表，请选择要查看的表（Shift+↵ 查看结构）`);
+    else if (referenced.length > 1) showToast(shortcut(`当前 SQL 引用了 ${referenced.length} 张表，请选择要查看的表（⇧ ↵ 查看结构）`));
     objectQuickOpen.open();
   } catch (error) {
     if (current()) showToast(`无法查看结构：${errorText(error)}`, "error");
@@ -5972,11 +6003,13 @@ function openMutation(type) {
           return `<div class="mutation-field"><label for="mutation-${index}">${escapeHtml(column)}${isKey ? " · 主键" : ""}</label><div class="mutation-field-value"><input id="mutation-${index}" data-mutation-column="${escapeHtml(column)}" value="${escapeHtml(value ?? "")}"${field.disabled ? " disabled" : ""}/>${field.hint ? `<small>${escapeHtml(field.hint)}</small>` : ""}</div></div>`;
         })
         .join("");
-  if (type === "insert" || (type === "edit" && driverForTab(tab) === "sqlite")) {
+  if (type === "insert" || type === "edit") {
     const metadata = new Map(browse.columns.map(field => [field.name, field]));
     for (const input of refs.mutationFields.querySelectorAll("[data-mutation-column]:not(:disabled)")) {
-      const field = metadata.get(input.dataset.mutationColumn);
-      if (field) mountRowInputShortcuts(input, field, driverForTab(tab), { primaryKey: primaryKeys.includes(field.name) });
+      const name = input.dataset.mutationColumn;
+      const value = source[columns.indexOf(name)];
+      const original = type === "insert" ? undefined : value == null ? null : cellText(value);
+      mountRowInputShortcuts(input, metadata.get(name) || { name }, driverForTab(tab), { primaryKey: primaryKeys.includes(name), original });
     }
   }
   refs.mutationModal.showModal();
@@ -6038,10 +6071,8 @@ async function applyMutation(event) {
         const index = columns.indexOf(column);
         const field = browse.columns[index];
         if (!field || field.generated) continue;
-        // A single-line input strips CR/LF on load. Leave it untouched unless
-        // the user has actually changed this field or used a value shortcut.
-        if (!input.dataset.mutationValue && input.value === input.defaultValue.replace(/[\r\n]/g, "")) continue;
-        const { expression, value } = readRowInput(input, field.dataType, driver);
+        const original = row[index] == null ? null : cellText(row[index]);
+        const { expression, value } = readRowInput(input, field.dataType, driver, original);
         if (!expression && value === undefined) continue;
         if (value === null || typeof value === "string") validateCellDraft(value, { dataType: field.dataType, allowNull: field.nullable && !field.primaryKey });
         const literal = expression || sqlTypedValueLiteral(value, field.dataType, driver, { storage: types[index] });
@@ -6050,13 +6081,25 @@ async function applyMutation(event) {
       if (!assignments.length) throw new Error("尚未修改任何字段");
       sql = `UPDATE OR ABORT ${table}\nSET ${assignments.join(", ")}\nWHERE ${predicate};`;
     } else {
-      const values = Object.fromEntries(
-        [...refs.mutationFields.querySelectorAll("[data-mutation-column]")].map((input) => [input.dataset.mutationColumn, input.value]),
-      );
       const source = selectedRows[0] || [];
-      const changed = columns.filter((column, index) => !mutationFieldState(tab, column, type).disabled && typeof values[column] === "string" && values[column].trim() !== "" &&
-        values[column] !== (source[index] == null ? "" : cellText(source[index])));
-      if (!changed.length) {
+      const row = [...source];
+      const assignments = [];
+      for (const input of refs.mutationFields.querySelectorAll("[data-mutation-column]")) {
+        const column = input.dataset.mutationColumn;
+        const index = columns.indexOf(column);
+        if (index < 0 || mutationFieldState(tab, column, type).disabled) continue;
+        const field = browse.columns.find(item => item.name === column);
+        const original = source[index] == null ? null : cellText(source[index]);
+        const { value } = readRowInput(input, field?.dataType, driver, original);
+        if (value === undefined) continue;
+        if (value === null || typeof value === "string") {
+          try { validateCellDraft(value, { dataType: field?.dataType, allowNull: field?.nullable === true && !primaryKeys.includes(column) }); }
+          catch (error) { throw new Error(`${column}：${errorText(error)}`); }
+        }
+        row[index] = mutationInputValue(value, source[index]);
+        assignments.push(`${quote(column)} = ${sqlLiteral(row[index], driver, field?.dataType)}`);
+      }
+      if (!assignments.length) {
         refs.mutationFeedback.textContent = "尚未修改任何字段";
         refs.mutationFeedback.classList.add("error");
         return;
@@ -6065,8 +6108,8 @@ async function applyMutation(event) {
         const index = columns.indexOf(key);
         return sqlEquality(quote(key), sqlLiteral(source[index], driver, browse.columns.find(field => field.name === key)?.dataType), driver);
       });
-      sql = `UPDATE ${table}\nSET ${changed.map((column) => `${quote(column)} = ${sqlLiteral(mutationInputValue(values[column], source[columns.indexOf(column)]), driver, tab.browse.columns.find(field => field.name === column)?.dataType)}`).join(", ")}\nWHERE ${keyPredicates.join(" AND ")};`;
-      editedRow = { source, row: source.map((value, index) => changed.includes(columns[index]) ? mutationInputValue(values[columns[index]], value) : value) };
+      sql = `UPDATE ${table}\nSET ${assignments.join(", ")}\nWHERE ${keyPredicates.join(" AND ")};`;
+      editedRow = { source, row };
     }
   } catch (error) {
     refs.mutationFeedback.textContent = `无法生成写入语句：${errorText(error)}`;
@@ -6740,7 +6783,7 @@ function syncCellReadingTools() {
   refs.cellFind.disabled = refs.cellWrap.disabled = !reading;
   refs.cellReadMode.hidden = Boolean(inspector.jsonInfo) || !inspector.capability.editable;
   refs.cellReadMode.textContent = reading ? '编辑内容' : '阅读模式';
-  refs.cellSize.textContent = refs.cellNull.checked ? 'NULL' : valueMetricsLabel(inspector.jsonInfo && !inspector.jsonEditing ? inspector.jsonInfo.raw : refs.cellValue.value);
+  refs.cellSize.textContent = refs.cellNull.checked ? 'NULL' : valueMetricsLabel(inspectorSourceValue(inspector, refs.cellValue.value));
   if (inspector.jsonInfo && !refs.cellNull.checked) refs.cellSize.textContent = `原文 ${refs.cellSize.textContent}`;
   refs.cellSize.title = '原始内容的字符、行数和 UTF-8 大小；显示格式不会改变保存内容';
 }
@@ -7098,7 +7141,11 @@ function profileFromForm() {
     redisCaCertPath: driver === "redis" ? ca : null,
   };
 }
-function fillConnection(profile = null) {
+function fillConnection(profile = null, group = "") {
+  const groups = connectionGroups.groups();
+  refs.connectionGroupField.hidden = !groups.length;
+  refs.connectionGroup.replaceChildren(new Option("未分组", ""), ...groups.map(g => new Option(g.name, g.id)));
+  refs.connectionGroup.value = profile ? connectionGroups.groupFor(profile.id) : group;
   refs.connectionForm.querySelectorAll("input").forEach(input => input.setCustomValidity(""));
   refs.connectionModal.dataset.editId = profile?.id || "";
   refs.connectionTitle.textContent = profile ? "编辑连接" : "新建连接";
@@ -7145,7 +7192,7 @@ function setConnectionBusy(busy, action = "save") {
   }
   state.modalBusy = busy;
   refs.connectionForm.setAttribute("aria-busy", String(busy));
-  for (const control of refs.connectionForm.querySelectorAll("button, input")) {
+  for (const control of refs.connectionForm.querySelectorAll("button, input, select")) {
     if (busy) {
       control.dataset.wasDisabled = String(control.disabled);
       control.disabled = true;
@@ -7193,6 +7240,11 @@ async function saveConnection(event) {
     const saved = workspaceProfile(await call("save_connection", {
       request: { profile, password: profile.driver === "sqlite" ? "" : refs.connectionPassword.value },
     }));
+    // Membership is a local UI preference. A storage error must not
+    // misreport a successful credential save or prompt a duplicate save.
+    let folderError = "";
+    try { connectionGroups.moveTo(saved.id, refs.connectionGroup.value); }
+    catch (error) { folderError = `分组未保存，${errorText(error)}`; }
     if (targetChanged) {
       invalidateConnectionStructures(saved.id);
       for (const tab of state.tabs) {
@@ -7223,14 +7275,15 @@ async function saveConnection(event) {
     renderOutput();
     if (connected) {
       refs.connectionModal.close();
-      showToast("已保存并连接");
+      if (folderError) showToast(`连接已保存。\n${folderError}`, "error");
+      else showToast("已保存并连接");
     } else {
       refs.connectionModal.dataset.editId = saved.id;
       refs.connectionTitle.textContent = "编辑连接";
       refs.deleteConnection.hidden = false;
       refs.connectionPassword.value = "";
       refs.connectionPassword.placeholder = "留空保留已保存密码";
-      showFeedback(`连接配置已保存，但未能连接。${state.connectionErrors[saved.id] || "请检查地址和凭据后重试。"}`, true);
+      showFeedback(`连接配置已保存，但未能连接。${state.connectionErrors[saved.id] || "请检查地址和凭据后重试。"}${folderError}`, true);
     }
   } catch (error) {
     showFeedback(`保存失败：${errorText(error)}`, true);
@@ -7261,6 +7314,8 @@ async function deleteConnection() {
   if (!canChangeConnection(id, true)) return;
   try {
     await call("delete_connection", { connectionId: id });
+    try { connectionGroups.moveTo(id, ""); }
+    catch (error) { showToast(`无法清理本地分组记录，${errorText(error)}`, "error"); }
     state.treeSessions.delete(id);
     state.queryDatabaseLists.delete(id);
     delete state.connectionStatuses[id];
@@ -7987,7 +8042,7 @@ function bindEvents() {
   refs.redisSearchDatabase.addEventListener('change', () => changeRedisSearchScope(refs.redisSearchDatabase.value));
   refs.newRedisKey.addEventListener("click", () => openRedisCreate(state.activeConnectionId, state.redisActiveDatabase));
   refs.addQueryTab.addEventListener("click", () => addTab());
-  refs.showWorkspaceTabs.addEventListener("click", () => workspaceTabPalette.open());
+  refs.showWorkspaceTabs.addEventListener("click", event => workspaceTabPalette.open("", event.currentTarget));
   new ResizeObserver(() => {
     updateTabOverflow();
     refs.queryTabs.querySelector(".query-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -8002,7 +8057,7 @@ function bindEvents() {
   refs.redisMark.innerHTML = driverIcon("redis");
   refs.aiSettings.prepend(aiIcon("Settings2"));
   refs.aiSettings.addEventListener("click", configureAi);
-  refs.openCommands.addEventListener("click", () => commandPalette.open());
+  refs.openCommands.addEventListener("click", event => commandPalette.open("", event.currentTarget));
   refs.showShortcuts.addEventListener("click", () => refs.shortcutsModal.showModal());
   refs.closeShortcuts.addEventListener("click", () => dismissDialog(refs.shortcutsModal));
   refs.emptyNextAction.addEventListener("click", () => runEmptyResultAction(activeTab(), {
@@ -8618,7 +8673,7 @@ function bindEvents() {
       refs.shortcutsModal.showModal();
       return;
     }
-    if (event.metaKey || event.ctrlKey) {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.defaultPrevented) {
       const key = event.key.toLowerCase();
       if (key === "enter") {
         event.preventDefault();
@@ -8626,7 +8681,7 @@ function bindEvents() {
       } else if (key === "t") {
         event.preventDefault();
         addTab();
-      } else if (key === "o" && !event.shiftKey && !event.altKey) {
+      } else if (key === "o") {
         event.preventDefault();
         if (driverForTab(activeExecutionTab()) === "redis") showToast("请切换到 SQL 连接后打开文件");
         else refs.importSql.click();
@@ -8642,7 +8697,7 @@ function bindEvents() {
   document.addEventListener('keydown', event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (!['p', 'k', 'j'].includes(key) || (key === 'j' && event.shiftKey)) return;
+    if (!['p', 'k', 'j'].includes(key) || (key !== 'k' && event.shiftKey)) return;
     if (event.isComposing || event.keyCode === 229 || resultGrid.editorComposing || state.editor?.compositionStarted || document.querySelector('dialog[open]')) return;
     event.preventDefault(); event.stopPropagation(); textInputIme.finish();
     if (key === 'p') commandPalette.open();
@@ -8652,7 +8707,7 @@ function bindEvents() {
       else { workspaceLayout.showPane('objects'); refs.objectSearch.focus(); }
     }
     else if (key === 'k') objectQuickOpen.open();
-    else if (!refs.locateColumn.disabled) columnNavigator.open(refs.locateColumn);
+    else if (!refs.locateColumn.disabled) columnNavigator.open(refs.locateColumn, document.activeElement);
     else showToast('请先打开表数据或执行查询，再定位列');
   }, true);
 }
@@ -8743,8 +8798,8 @@ const attentionPalette = createCommandPalette({
     ];
   }, onError: error => showToast(errorText(error), 'error'),
 });
-refs.workspaceAttention.addEventListener('click', () => attentionPalette.open());
-refs.openObjectQuick.addEventListener('click', () => objectQuickOpen.open());
+refs.workspaceAttention.addEventListener('click', event => attentionPalette.open("", event.currentTarget));
+refs.openObjectQuick.addEventListener('click', event => objectQuickOpen.open("", event.currentTarget));
 const desktopMenu = initDesktopMenu({
   copyText: text => copyText(text, { allowEmpty: true }),
   onError: error => showToast(errorText(error), "error"),
@@ -8825,13 +8880,13 @@ const commandPalette = createCommandPalette({
   getCommands: () => [
     { id: "new-query", title: newWorkspaceLabel(), description: newWorkspaceLabel() === "新建命令台" ? "打开 Redis 命令台" : "打开一个 SQL 草稿", keywords: "redis console sql query", shortcut: "⌘ T", group: "常用操作", run: () => addTab() },
     { id: "new-connection", title: "新建连接", description: "PostgreSQL、MySQL、MariaDB、SQLite 或 Redis", keywords: "connect database", group: "常用操作", run: () => refs.newConnection.click() },
-    { id: "search-objects", title: "快速打开对象", description: "表、字段或 Redis Key，⇧ ↵ 查看结构", shortcut: shortcut('⌘ K'), group: "常用操作", run: () => objectQuickOpen.open() },
-    { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: shortcut('⌘ J'), group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
+    { id: "search-objects", title: "快速打开对象", description: shortcut("表、字段或 Redis Key，⇧ ↵ 查看结构"), shortcut: "⌘ K", group: "常用操作", run: () => objectQuickOpen.open() },
+    { id: 'locate-column', title: '定位结果列', description: '按列名、类型或序号定位宽表中的字段', shortcut: '⌘ J', group: '当前查询', disabled: refs.locateColumn.disabled, run: () => columnNavigator.open(refs.locateColumn) },
     { id: 'pending-work', title: '查看待处理修改', description: '查找未保存的表和未提交的事务', group: '常用操作', run: () => attentionPalette.open() },
     ...(["sqlite", "mysql", "postgres"].includes(driverForTab(activeTab())) ? [
       { id: "ai-repair", title: "AI 修复 SQL", description: "核对当前失败语句并在副本预演", group: "当前查询", disabled: !activeTab()?.executionSummary?.failure?.repair,
         run: () => repairFailedSql(activeTab()?.executionSummary?.failure) },
-      { id: "ai-import", title: "智能导入数据", keywords: "AI Excel CSV JSON TXT XLSX", description: "在可写数据表中导入文件、核对字段并预演", group: "当前查询",
+      { id: "ai-import", title: "导入数据", keywords: "AI 智能导入 Excel CSV JSON TXT XLSX", description: "在可写数据表中导入文件、核对字段并预演", group: "当前查询",
         disabled: !activeTab()?.browse || activeTab()?.mode !== "write" || refs.dataImportButton.disabled || refs.dataImportButton.hidden,
         run: () => refs.dataImportButton.click() },
     ] : []),
@@ -8841,20 +8896,23 @@ const commandPalette = createCommandPalette({
     { id: "open-sql", title: "打开 SQL 文件", shortcut: "⌘ O", disabled: Boolean(activeExecutionTab()?.console || driverForTab(activeExecutionTab()) === "redis"), group: "常用操作", run: () => refs.importSql.click() },
     { id: "save-sql", title: "保存 SQL 文件", shortcut: "⌘ S", disabled: !activeTab() || refs.saveSql.hidden, group: "当前查询", run: () => refs.saveSql.click() },
     ...workspaceTabCommands(),
-    ...state.profiles.map(profile => ({ id: `connection-${profile.id}`, title: profile.name, description: `${driverName(profile)} · ${connectionEndpoint(profile)}`, keywords: "连接 connection", group: "数据库连接", run: async () => {
+    ...state.profiles.map(profile => ({ id: `connection-${profile.id}`, title: profile.name,
+      description: [connectionGroups.groupFor(profile.id) && connectionGroups.nameFor(profile.id), driverName(profile), connectionEndpoint(profile)].filter(Boolean).join(" · "),
+      keywords: "连接 connection", group: "数据库连接", run: async () => {
       bindUnboundQuery(profile);
       await selectConnection(profile.id);
       updateEditorSchema(); renderTabs(); renderOutput(); persistTabs();
     } })),
     ...Object.entries(themeLabels).map(([theme, name]) => ({ id: `theme-${theme}`, title: theme === "system" ? "跟随系统外观" : `切换到${name}主题`, keywords: "theme appearance 外观", group: "外观与布局", run: () => applyTheme(theme) })),
     { id: "reset-layout", title: "重置工作区布局", group: "外观与布局", run: () => refs.resetLayout.click() },
-    { id: "ai-model", title: "AI 模型设置", description: "智能导入与 SQL 修复使用的模型", keywords: "llm ollama chat completions", group: "设置", run: configureAi },
+    { id: "connection-groups", title: "管理连接分组", description: "创建、排序分组或批量移动连接", keywords: "group folder 归类", group: "连接", run: () => connectionGroups.open() },
+    { id: "ai-model", title: "AI 模型设置", description: "字段映射与 SQL 修复使用的模型", keywords: "llm ollama chat completions", group: "设置", run: configureAi },
     { id: "shortcuts", title: "键盘快捷键", group: "帮助", run: () => refs.shortcutsModal.showModal() },
   ].map(command => command.shortcut ? { ...command, shortcut: shortcut(command.shortcut) } : command),
   onError: error => showToast(errorText(error), "error"),
 });
-for (const node of document.querySelectorAll('kbd')) if (node.textContent.includes('⌘')) node.textContent = shortcut(node.textContent);
-for (const node of document.querySelectorAll('[title]')) if (node.title.includes('⌘')) node.title = shortcut(node.title);
+for (const node of document.querySelectorAll('kbd')) if (/[⌘⇧↵]/u.test(node.textContent)) node.textContent = shortcut(node.textContent);
+for (const node of document.querySelectorAll('[title]')) if (/[⌘⇧↵]/u.test(node.title)) node.title = shortcut(node.title);
 applyTheme(readTheme());
 systemDarkMode.addEventListener("change", () => {
   if (themePreference === "system") renderTheme();

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { chromium, selectPostgresTarget } from "./playwright-import.mjs";
@@ -13,7 +13,7 @@ mkdirSync(evidence, { recursive: true });
 const fixture = createWorkspaceFixture();
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//u, "") || "index.html");
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png" }[extname(file)] || "application/octet-stream" });
   createReadStream(file).pipe(res);
 });
@@ -49,10 +49,10 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: "networkidle" });
   const picker = page.waitForEvent("filechooser", { timeout: 5000 });
-  await page.keyboard.press("Meta+o");
+  await page.keyboard.press("ControlOrMeta+o");
   await (await picker).setFiles([]);
   assert.equal(await page.locator(".query-tab").count(), 0, "cancelling open must leave the start page intact");
-  await page.keyboard.press("Meta+Shift+k");
+  await page.keyboard.press("ControlOrMeta+Shift+k");
   assert.ok(await page.locator("#connectionSearch").evaluate(input => input === document.activeElement));
   assert.deepEqual(await page.locator('#themeMenu [data-theme-option]').evaluateAll(options => options.map(option => option.dataset.themeOption)), ["light", "dark", "system"]);
   await expectTheme("light", "system");

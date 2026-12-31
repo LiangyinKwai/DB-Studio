@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "./playwright-import.mjs";
+import { launchDatabaseBrowser } from "./playwright-import.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const evidence = resolve(root, "output/playwright/object-quick-open");
@@ -22,17 +22,17 @@ const server = createServer((req, res) => {
         ...Array.from({length:150},(_,i)=>({name:'table_'+i,kind:'table',database:'many',schema:'public',columns:[]}))
       ];
       window.quickOpen=createObjectQuickOpen({getEntries:()=>entries,onOpen:(entry,options)=>window.calls.push({name:entry.name,...options}),onError:error=>window.errors.push(String(error))});
-      document.querySelector('#origin').onclick=()=>window.quickOpen.open();
+      document.querySelector('#origin').onclick=event=>window.quickOpen.open('', event.currentTarget);
     </script>`);
     return;
   }
   const file = resolve(root, (req.url || "/").split("?")[0].slice(1));
-  if (!file.startsWith(root + "/src/") || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(resolve(root, "src") + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { "content-type": { ".js": "text/javascript", ".css": "text/css" }[extname(file)] || "text/plain" });
   createReadStream(file).pipe(res);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+const browser = await launchDatabaseBrowser();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
@@ -51,6 +51,14 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), "origin");
   await open();
   await input.fill("orders");
+  await input.press('Tab');
+  assert.ok(await page.locator('.object-quick-open-close').evaluate(node => document.activeElement === node));
+  await page.keyboard.press('Control+f');
+  assert.deepEqual(await input.evaluate(node => [node === document.activeElement, node.selectionStart, node.selectionEnd]), [true, 0, 6]);
+  await input.press('Shift+Tab');
+  assert.ok(await page.locator('.object-quick-open-close').evaluate(node => document.activeElement === node));
+  await page.keyboard.press('Tab');
+  assert.ok(await input.evaluate(node => document.activeElement === node));
   await input.press("Enter");
   assert.deepEqual(await page.evaluate(() => calls.at(-1)), { name: "orders", structure: false });
   await open();
@@ -62,6 +70,15 @@ try {
   await input.press("Shift+Enter");
   assert.deepEqual(await page.evaluate(() => calls.at(-1)), { name: "session:1", structure: false });
   await open();
+  await input.fill("no-matching-object");
+  assert.equal(await input.getAttribute('aria-expanded'), 'false');
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  const clear = page.getByRole('button', { name: '清空搜索' });
+  await clear.click();
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  assert.ok(await input.evaluate(node => node === document.activeElement));
+  assert.ok(await input.getAttribute('aria-activedescendant'));
   await input.fill("no-matching-object");
   assert.ok(await page.locator(".object-quick-open-empty").isVisible());
   await input.press("Enter");

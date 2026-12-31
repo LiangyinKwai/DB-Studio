@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchDatabaseBrowser, editorText, selectPostgresTarget } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -33,7 +33,7 @@ const emptySelect = "SELECT id FROM app.orders WHERE FALSE;";
 const server = createServer((req, res) => {
   const relative = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//, "") || "index.html";
   const file = resolve(dist, relative);
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404); res.end(); return;
   }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png" }[extname(file)] || "application/octet-stream" });
@@ -343,7 +343,7 @@ try {
 
   // Selection remains authoritative: execute only the selected SELECT.
   await editor.fill("SELECT 42;\nALTER TABLE app.orders ADD COLUMN flag boolean;");
-  await page.keyboard.press("Meta+Home");
+  await page.keyboard.press("ControlOrMeta+Home");
   await page.keyboard.press("Shift+End");
   await page.locator("#runQuery").click();
   await page.waitForFunction(() => !document.querySelector("#runQuery").disabled && document.querySelector("#resultCount").textContent === "2");

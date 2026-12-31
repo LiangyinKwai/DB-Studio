@@ -7,6 +7,7 @@ import { valueMetrics, valueMetricsLabel, inspectorSourceValue } from '../src/va
 test('reader metrics count Unicode code points, source lines and UTF-8 bytes', () => {
   assert.deepEqual(valueMetrics('中文🙂\nA'), { characters: 5, lines: 2, bytes: 12 });
   assert.deepEqual(valueMetrics(''), { characters: 0, lines: 1, bytes: 0 });
+  assert.deepEqual(valueMetrics('a\rb\r\nc\n'), { characters: 7, lines: 4, bytes: 7 });
   assert.match(valueMetricsLabel('a'.repeat(2048)), /2\.0 KiB/);
 });
 test('read/edit transitions preserve CRLF sources until an actual edit occurs', () => {

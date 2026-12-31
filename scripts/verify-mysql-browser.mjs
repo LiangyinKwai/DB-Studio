@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, revealObject } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -50,7 +50,7 @@ const invoke = async (command, args) => {
 };
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -107,7 +107,7 @@ try {
   // AUTO_INCREMENT keys are editable values. Follow-up cells must use the
   // new key without refreshing the table or losing integer precision.
   await page.locator('#resultGrid [data-position="0"][data-column-index="0"]').dblclick();
-  await page.locator('.db-grid-edit-input').fill('9007199254740997'); await page.keyboard.press('Meta+s');
+  await page.locator('.db-grid-edit-input').fill('9007199254740997'); await page.keyboard.press('ControlOrMeta+s');
   await until(() => page.locator('#saveTableChanges').isDisabled());
   assert.ok(callsFor('execute_mutation').at(-1).args.request.sql.includes("SET `id` = CONVERT(X'39303037313939323534373430393937'"));
   assert.ok(callsFor('execute_mutation').at(-1).args.request.sql.includes("WHERE `id` <=> 9007199254740993;"));

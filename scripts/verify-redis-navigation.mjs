@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, revealObject } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -17,7 +17,7 @@ fixture.profiles.push({ ...fixture.profiles.find((profile) => profile.id === "re
 const server = createServer((req, res) => {
   const relative = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//, "") || "index.html";
   const file = resolve(dist, relative);
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404); res.end(); return;
   }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png" }[extname(file)] || "application/octet-stream" });
@@ -183,7 +183,7 @@ try {
   await openConsole(1);
   holdCommand = true;
   await page.locator("#redisCommandEditor .cm-content").fill("PING");
-  await page.locator("#redisCommandEditor .cm-content").press("Meta+Enter");
+  await page.locator("#redisCommandEditor .cm-content").press("ControlOrMeta+Enter");
   await until(() => Boolean(releaseCommand), "held command");
   await connect("conn-dev");
   expect(await page.locator(".tree-database[data-database='app'][open]").count() === 1, "switching back collapsed PostgreSQL database");
@@ -202,7 +202,7 @@ try {
   await until(() => page.locator("#runQuery").isEnabled());
   const pgBefore = calls("execute_query").length;
   await page.locator("#sqlEditor .cm-content").click();
-  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
   await until(() => calls("execute_query").length === pgBefore + 1);
   expect(calls("execute_query").at(-1).args.request.connectionId === "conn-dev", "SQL shortcut ran against Redis");
   await until(() => page.locator("#runQuery").isEnabled());

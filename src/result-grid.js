@@ -1,3 +1,4 @@
+import { shortcutLabel } from './shortcut-labels.js';
 import { numericKey } from './decimal.js';
 
 const ROW_HEIGHT = 32;
@@ -253,7 +254,7 @@ export class ResultGrid {
     this.filterBar.hidden = true;
     this.footer = element('div', 'db-grid-footer');
     this.footerHint = element('span', 'db-grid-footer-hint', '双击或 Enter 打开单元格 · 右键详情');
-    this.footerHint.title = '空格选择当前行 · Shift + 点击连续选择 · ⌘/Ctrl A 全选 · Esc 清除选择 · 双击列边缘自动调整列宽';
+    this.footerHint.title = shortcutLabel('空格选择当前行 · Shift + 点击连续选择 · ⌘ A 全选 · Esc 清除选择 · 双击列边缘自动调整列宽');
     this.footerStatus = element('span', 'db-grid-footer-status');
     this.footerStatus.setAttribute('role', 'status');
     this.footerStatus.setAttribute('aria-live', 'polite');
@@ -267,7 +268,7 @@ export class ResultGrid {
     this.editCancel.addEventListener('click', () => this.discardCellEdit(), options);
     this.editSave = editActions?.save || element('button', 'db-grid-edit-save', '保存');
     this.editSave.type = 'button';
-    this.editSave.title = '保存当前表的修改 · ⌘/Ctrl+S';
+    this.editSave.title = shortcutLabel('保存当前表的修改 · ⌘ S');
     this.editSave.addEventListener('click', () => this.commitAllCellEdits(), options);
     if (!editActions) this.footerActions.append(this.editCancel, this.editSave);
     this.footer.append(this.footerHint, this.footerStatus, this.footerActions);
@@ -309,7 +310,11 @@ export class ResultGrid {
       if (this.cellMenu && !this.cellMenu.contains(event.target)) this.closeCellMenu(false);
       if (this.filterPanel && !this.filterPanel.contains(event.target) && !event.target.closest('[data-filter-column]')) this.closeFilter(false);
     }, options);
-    document.addEventListener('keydown', (event) => { if (this.filterPanel && event.key === 'Escape') { event.preventDefault(); this.closeFilter(true); } }, options);
+    document.addEventListener('keydown', (event) => {
+      if (!this.filterPanel || event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      this.closeFilter(true);
+    }, options);
     document.addEventListener('focusin', (event) => {
       if (event.target !== this.editorInput && this.editSession) this.editSession.restoreFocus = false;
     }, options);
@@ -598,7 +603,7 @@ export class ResultGrid {
       number.type = 'button';
       number.tabIndex = -1;
       number.dataset.selectRow = String(originalIndex);
-      number.title = '点击选行 · ⌘ / Ctrl 多选 · Shift 连选 · 拖动连续选择 · 右键查看操作';
+      number.title = shortcutLabel('点击选行 · ⌘ 多选 · Shift 连选 · 拖动连续选择 · 右键查看操作');
       number.setAttribute('aria-label', `选择第 ${position + 1} 行`);
       number.setAttribute('aria-pressed', String(this.selected.has(originalIndex)));
       selector.append(number);
@@ -671,7 +676,7 @@ export class ResultGrid {
       label.dataset.selectColumn = String(index);
       label.setAttribute('aria-label', `选择 ${name} 列`);
       label.setAttribute('aria-pressed', String(Boolean(this.selectedColumns?.has(index))));
-      label.title = `${name} · 点击选择整列，再次点击取消，Shift 连选，⌘/Ctrl 多选`;
+      label.title = `${name} · 点击选择整列，再次点击取消，Shift 连选，${shortcutLabel('⌘')} 多选`;
       const sortControl = element('div', 'db-grid-sort-control');
       sortControl.setAttribute('role', 'group');
       sortControl.setAttribute('aria-label', `${name} 排序`);
@@ -1307,7 +1312,9 @@ export class ResultGrid {
       if (!enabled) button.setAttribute('aria-description', disabledReason);
       button.addEventListener('click', () => {
         const source = sourceCell();
-        this.closeCellMenu(action === 'copy');
+        // The native dialog restores focus to its opener on close. Never let
+        // it remember a detached context-menu item as the return target.
+        this.closeCellMenu(action === 'copy' || action === 'inspect');
         if (source && Number(source.dataset.position) >= 0) callback(source);
       });
       menu.append(button);
@@ -1681,14 +1688,14 @@ export class ResultGrid {
     const drafts = this.getCellEditDrafts().filter((draft) => draft.pending || draft.dirty);
     this.onDraftChange?.({ rows: this.rows, dirtyCount: drafts.filter(draft => draft.dirty).length, pending: drafts.some(draft => draft.pending) });
     const unsaved = drafts.length ? `未保存 ${drafts.length} 格` : '';
-    this.footerHint.textContent = session ? 'Enter 保存当前格 · Esc 取消当前格 · ⌘/Ctrl S 保存修改' : this.viewport.getAttribute('aria-readonly') === 'true'
+    this.footerHint.textContent = session ? shortcutLabel('Enter 保存当前格 · Esc 取消当前格 · ⌘ S 保存修改') : this.viewport.getAttribute('aria-readonly') === 'true'
       ? '只读结果 · 双击或 Enter 查看详情' : '双击或 Enter 打开单元格 · F2 编辑';
     this.footerActions.hidden = Boolean(this.externalEditActions);
     const dirty = drafts.filter(draft => draft.dirty);
     const pending = drafts.some(draft => draft.pending);
     this.editCancel.disabled = !dirty.length || pending;
     this.editSave.disabled = !dirty.length || pending || !this.getCellEditState?.(dirty[0])?.editable;
-    this.editSave.title = `保存当前表的修改${dirty.length ? `（${dirty.length} 格）` : ''} · ⌘/Ctrl+S`;
+    this.editSave.title = `保存当前表的修改${dirty.length ? `（${dirty.length} 格）` : ''} · ${shortcutLabel('⌘ S')}`;
     this.footerStatus.classList.toggle('db-grid-footer-error', Boolean(session?.error));
     if (session) {
       const position = this.visibleOrder.indexOf(session.payload.rowIndex);

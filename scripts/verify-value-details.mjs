@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, revealObject, setTabReadOnly } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -30,7 +30,7 @@ const invoke = async (command, args) => {
 };
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -170,7 +170,7 @@ try {
   await page.locator('#closeCell').click(); await page.locator('#confirmActionCancel').click(); assert.equal(await page.locator('#cellValue').inputValue(), '{broken');
   const updated = payload.replace('9007199254740993', '9007199254740995');
   await page.locator('#cellValue').fill(updated); assert.ok(await page.locator('#saveCell').isVisible(), 'edited JSON should offer save');
-  await page.locator('#editCellJson').click(); assert.ok(await page.locator('#saveCell').isVisible(), 'preview must retain save for changed JSON'); await page.keyboard.press('Meta+s');
+  await page.locator('#editCellJson').click(); assert.ok(await page.locator('#saveCell').isVisible(), 'preview must retain save for changed JSON'); await page.keyboard.press('ControlOrMeta+s');
   await page.locator('#confirmActionAccept').click(); await page.locator('#cellModal').waitFor({ state: 'hidden' });
   assert.equal(writes.length, 1); assert.ok(writes[0].sql.includes('9007199254740995'));
   await inspect(2, 2);
@@ -216,6 +216,10 @@ try {
   await page.locator('#closeCell').click();
   await setTabReadOnly(page, true); await inspect(2); assert.ok(await page.locator('#editCellJson').isHidden()); assert.ok(await page.locator('#saveCell').isHidden()); await page.locator('#closeCell').click();
   await inspect(2, 1); await page.locator('#copyCell').click(); await until(() => copies.length === 5); assert.equal(copies[4], 'NULL'); await page.locator('#closeCell').click();
+  const inspected = page.locator('#resultGrid [data-position="1"][data-column-index="2"]');
+  assert.ok(await inspected.evaluate(cell => document.activeElement === cell), 'closing details must restore the originating cell');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.columnIndex), '1');
   await page.locator('[data-connection-id="redis-local"]').click(); await page.locator('[data-redis-db="15"] > summary [data-tree-toggle]').click();
   const keyRow = page.locator('[data-redis-db="15"].redis-database .redis-key-object'); await keyRow.waitFor();
   const reads = nativeCount('get_redis_value'); await keyRow.hover(); await keyRow.locator('[data-redis-key-info]').click();

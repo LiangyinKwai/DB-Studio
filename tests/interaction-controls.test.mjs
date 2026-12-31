@@ -155,8 +155,9 @@ test("responsive pane collapse returns a focused separator to its restore button
   const { document } = environment(t);
   const ids = ["workspaceBody", "editorResult", "connectionsPane", "objectsPane", "connectionsRail", "objectsRail", "editorPane", "editorFooter",
     "connectionsSplitter", "objectsSplitter", "editorSplitter", "toggleConnections", "toggleObjects", "resetLayout",
-    "sidebarSplit", "historySplitter", "toggleHistory", "historySearchBox", "recentQueries", "clearHistory"];
+    "sidebarSplit", "navigationMode", "stackSplitter", "historySplitter", "toggleHistory", "historySearchBox", "recentQueries", "clearHistory"];
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  elements.objectsPane.parentElement = elements.workspaceBody;
   elements.workspaceBody.clientWidth = 1200;
   elements.editorResult.clientHeight = 600;
   elements.sidebarSplit.clientHeight = 640;

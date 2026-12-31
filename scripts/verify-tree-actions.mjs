@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, revealObject } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -17,7 +17,7 @@ fixture.schemasByDatabase.warehouse = [{ name: "warehouse" }];
 fixture.objectsBySchema.warehouse = [{ id: "warehouse.items", schema: "warehouse", name: "items", kind: "table", qualifiedName: "warehouse.items" }];
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//, "") || "index.html");
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" }[extname(file)] || "application/octet-stream" });
   createReadStream(file).pipe(res);
 });

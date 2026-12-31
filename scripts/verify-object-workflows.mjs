@@ -177,9 +177,9 @@ async function verifyScriptExecution(connectionId, database, fail = false) {
   const count = transactionScripts.length;
   await sqlEditor.fill(source);
   if (prefix) {
-    await page.keyboard.press('Meta+ArrowUp');
+    await page.keyboard.press('ControlOrMeta+Home');
     await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('Meta+Shift+ArrowDown');
+    await page.keyboard.press('ControlOrMeta+Shift+End');
     assert.equal(await page.locator('#runLabel').innerText(), '执行选中');
   }
   await page.locator('#runQuery').click();

@@ -2,7 +2,7 @@ import { chooseAppSelect } from './app-select-driver.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchDatabaseBrowser } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -11,7 +11,7 @@ const evidence = resolve(root, 'output/playwright/connection-groups'); mkdirSync
 const fixture = createWorkspaceFixture();
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -30,11 +30,29 @@ try {
   await page.locator('[data-connection-card]').first().waitFor();
   await page.locator('#manageConnectionGroups').click();
   const dialog = page.locator('.connection-groups-dialog');
-  const create = dialog.locator('.connection-group-create');
-  for (const name of ['生产环境', '测试环境']) { await create.locator('input').fill(name); await create.getByRole('button', { name: '新建分组' }).click(); }
-  const settings = dialog.locator('.connection-group-setting');
+  const edit = page.locator('.group-edit-dialog');
+  const picker = page.locator('.group-move-dialog');
+  const action = (id) => dialog.locator(`[data-group-action="${id}"]`);
+  const input = edit.getByRole('textbox', { name: '分组名称' });
+  const submit = edit.locator('[type=submit]');
+  const search = dialog.locator('input[type=search]');
+  for (const name of ['生产环境', '测试环境']) {
+    await action('add').click();
+    await input.fill(name);
+    await submit.click();
+  }
+  const settings = dialog.locator('[data-group-id]:not([data-group-id=""])');
   const production = await settings.nth(0).getAttribute('data-group-id');
   const testing = await settings.nth(1).getAttribute('data-group-id');
+  await action('rename').click();
+  await input.fill(' 生产环境 ');
+  await submit.click();
+  assert.match(await edit.getByRole('alert').innerText(), /同名/);
+  await page.keyboard.press('Escape');
+  await action('up').click();
+  assert.equal(await settings.first().getAttribute('data-group-id'), testing);
+  await action('down').click();
+  await dialog.locator('[data-every]').click();
   await chooseAppSelect(dialog.locator('[data-group-connection="conn-dev"]'), production);
   await chooseAppSelect(dialog.locator('[data-group-connection="conn-stage"]'), testing);
   await page.screenshot({ path: resolve(evidence, 'manager.png') });
@@ -46,11 +64,29 @@ try {
   await page.reload({ waitUntil: 'networkidle' });
   await group(production).waitFor(); assert.equal(await group(production).getAttribute('open'), null);
   await page.locator('#connectionSearch').fill('生产环境');
+  await page.locator('#connectionSearch').press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.connectionId), 'conn-dev');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'connectionSearch');
   await group(production).locator('[data-connection-id="conn-dev"]').waitFor({ state: 'visible' });
   assert.equal(await page.locator('[data-connection-card]').count(), 1);
   await page.locator('#connectionSearch').fill('');
   assert.equal(await group(production).getAttribute('open'), null);
   await group(production).locator('summary').click();
+  // A keyboard reorder must stay inside its own environment.
+  await group(production).locator('[data-connection-id]').press('Alt+ArrowDown');
+  assert.equal(await group(production).locator('[data-connection-id]').count(), 1);
+  await group(testing).locator('summary').click({ modifiers: ['Alt'] });
+  assert.equal(await page.locator('details[data-connection-group][open]').count(), 0);
+  await group(testing).locator('summary').click({ modifiers: ['Alt'] });
+  assert.equal(await page.locator('details[data-connection-group][open]').count(), 3);
+  await group(testing).locator('summary').hover();
+  await page.locator(`[data-new-in-group="${testing}"]`).click();
+  await page.locator('#connectionModal').waitFor();
+  assert.equal(await page.locator('#connectionGroup').inputValue(), testing);
+  await page.locator('#closeConnection').click();
   // Drag across groups moves membership as well as preserving the instance list.
   await group(production).locator('[data-connection-card="conn-dev"]').dragTo(group(testing).locator('[data-connection-card="conn-stage"]'));
   await group(testing).locator('[data-connection-card="conn-dev"]').waitFor();
@@ -80,14 +116,26 @@ try {
   // Per-connection context menu provides a direct route to assignment.
   await page.locator('[data-connection-id="conn-dev"]').click({ button: 'right' });
   await page.getByText('移动到分组…', { exact: true }).click();
-  await dialog.waitFor({ state: 'visible' });
-  assert.equal(await dialog.locator('input[type="search"]').inputValue(), '开发库');
-  await dialog.locator('input[type="search"]').fill('');
-  await settings.nth(1).locator('input').fill('个人项目');
-  await settings.nth(1).getByRole('button', { name: '保存名称' }).click();
-  assert.equal(await dialog.locator('[data-group-connection="conn-dev"] option:checked').innerText(), '个人项目');
-  await dialog.locator(`[data-delete-group="${testing}"]`).click();
-  assert.equal(await dialog.locator('[data-group-connection="conn-dev"]').inputValue(), '');
+  await picker.waitFor({ state: 'visible' });
+  assert.equal(await picker.locator(`[data-destination="${testing}"]`).isDisabled(), true);
+  await picker.locator('input').fill('生产');
+  await picker.locator('input').press('Enter');
+  assert.deepEqual(await membership(production), ['conn-dev']);
+  await group(testing).locator('summary').hover();
+  await page.locator(`[data-manage-group="${testing}"]`).click();
+  assert.equal(await dialog.locator('[data-group-connection]').count(), 1);
+  await action('rename').click();
+  await input.fill('个人项目');
+  await submit.click();
+  assert.equal(await dialog.locator('[data-group-connection="conn-stage"] option:checked').innerText(), '个人项目');
+  await action('remove').click();
+  assert.match(await edit.locator('p').innerText(), /1 个连接/);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await membership(testing), ['conn-stage']);
+  await action('remove').click();
+  await submit.click();
+  assert.equal(await dialog.locator('[data-group-connection="conn-stage"]').inputValue(), '');
+  await chooseAppSelect(dialog.locator('[data-group-connection="conn-dev"]'), '');
   await dialog.getByRole('button', { name: '完成', exact: true }).click();
   await page.reload({ waitUntil: 'networkidle' });
   await page.locator('[data-connection-card]').first().waitFor();
@@ -117,8 +165,61 @@ try {
   assert.ok(await dialog.locator('.connection-group-members').evaluate(node => node.scrollHeight > node.clientHeight));
   await dialog.locator('input[type="search"]').fill('project-40.local');
   assert.equal(await dialog.locator('[data-group-connection]').count(), 1);
+  await search.press('Escape');
+  assert.ok(await dialog.isVisible());
+  await search.fill('project-');
+  await dialog.locator('[data-all]').check();
+  await search.fill('project-1');
+  assert.ok(await action('move').isDisabled(), 'hidden selections must not be moved');
+  await dialog.locator('[data-all]').check();
+  await action('move').click();
+  await picker.locator(`[data-destination="${production}"]`).click();
+  assert.equal((await membership(production)).length, 11);
+  await search.fill('project-40.local');
+  await dialog.locator('[data-all]').check();
+  await action('move').click();
+  await picker.locator('[data-group-action=add]').click();
+  await input.fill('独立项目');
+  await submit.click();
+  const project = await settings.last().getAttribute('data-group-id');
+  assert.deepEqual(await membership(project), ['extra-39']);
+  await dialog.locator('[data-every]').click();
+  await page.setViewportSize({ width: 1060, height: 680 });
+  assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
+  await page.evaluate(() => { document.body.dataset.theme = 'dark'; });
+  await page.screenshot({ path: resolve(evidence, 'manager-dark-many.png') });
   await page.evaluate(() => { document.body.dataset.theme = 'light'; });
   await page.screenshot({ path: resolve(evidence, 'manager-light-many.png') });
+  await dialog.getByRole('button', { name:'完成', exact:true }).click();
+  await page.reload({ waitUntil:'networkidle' });
+  assert.equal((await membership(production)).length, 11);
+  assert.deepEqual(await membership(project), ['extra-39']);
+  assert.equal(fixture.calls.filter(call => ['save_connection', 'delete_connection', 'test_connection'].includes(call.command)).length, 0);
+  await page.locator('#startManageGroups').click();
+  await dialog.locator(`[data-group-id="${project}"]`).click();
+  await dialog.locator('[data-group-tools] [data-group-action=browse]').click();
+  await search.fill('项目实例 project-21.local');
+  assert.equal(await dialog.locator('[data-pick]').count(), 1);
+  await dialog.locator('[data-all]').check();
+  await action('move').click();
+  assert.deepEqual((await membership(project)).sort(), ['extra-20', 'extra-39']);
+  await dialog.getByRole('button', { name: '完成', exact: true }).click();
+  await page.locator('#openCommands').click();
+  await page.getByRole('combobox', { name: '搜索快速操作' }).fill('独立项目');
+  await page.getByRole('option', { name: /项目实例 21/ }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(fixture.calls.filter(call => ['save_connection', 'delete_connection', 'test_connection'].includes(call.command)).length, 0);
+  // Editing a connection can also change membership, without leaking local
+  // preferences into the native connection payload.
+  await page.locator('[data-edit-id="conn-dev"]').click();
+  await chooseAppSelect(page.locator('#connectionGroup'), production);
+  await page.locator('#saveConnection').click();
+  await page.locator('#connectionModal').waitFor({ state: 'hidden' });
+  assert.ok((await membership(production)).includes('conn-dev'));
+  assert.equal(await page.locator('#headerContext').innerText(), '生产环境 / 开发库 · PostgreSQL');
+  const saved = fixture.calls.filter(call => call.command === 'save_connection');
+  assert.equal(saved.length, 1);
+  assert.ok(!JSON.stringify(saved[0].args).includes(production));
   assert.deepEqual(errors, []);
   console.log('Connection groups verified: create, assign, collapse persistence, group search, cross-group drag, auto-scroll, context menu, rename, delete and reload.');
 } finally { await context.close(); await browser.close(); await new Promise(done => server.close(done)); }

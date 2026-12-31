@@ -1,0 +1,126 @@
+/* The small folder header is a real disclosure, with separate actions for
+   creating a connection and organizing existing ones. */
+.connection-folder { position: relative; padding-bottom: 5px; }
+.connection-group > summary {
+  display: flex; align-items: center; gap: 6px; list-style: none;
+  height: 30px; padding: 0 7px 0 2px; color: var(--app-muted);
+  cursor: pointer; border-radius: 4px; font-size: 12px;
+}
+.connection-group > summary::-webkit-details-marker { display: none; }
+.connection-group > summary:hover { background: var(--hover-bg); }
+.connection-group > summary:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: -2px; }
+.connection-group > summary svg { flex: none; }
+.connection-group > summary svg:first-child { width: 13px; margin-right: -3px; }
+.connection-group[open] > summary svg:first-child { transform: rotate(90deg); }
+.connection-group-name { color: var(--app-text); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-group > summary small { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+.connection-group:not([open]):has(.selected) > summary { background: var(--selected-bg); color: var(--accent-muted); }
+.connection-group-items { padding-left: 8px; }
+.connection-group-empty { padding: 4px 0 7px 12px; margin: 0; color: var(--app-muted); font-size: 11px; }
+.connection-group > summary[data-drop-position="into"] { background: var(--selected-bg); color: var(--app-text); box-shadow: inset 0 0 0 1px var(--accent-focus); }
+.folder-actions { display: flex; position: absolute; top: 2px; right: 2px; opacity: 0; pointer-events: none; }
+.folder-actions .icon-btn { width: 23px; height: 26px; padding: 0; }
+body:not(.reordering-connections) .connection-folder:is(:hover,:focus-within) .folder-actions { opacity: 1; pointer-events: auto; }
+body:not(.reordering-connections) .connection-folder:is(:hover,:focus-within) summary { padding-right: 50px; }
+body:not(.reordering-connections) .connection-folder:is(:hover,:focus-within) summary small { display: none; }
+#connectionModal .connection-folder-field:not([hidden]) { display: flex; align-items: center; gap: 12px; }
+.connection-folder-field .app-select-trigger { flex: 1; }
+
+body .connection-groups-dialog, body .group-move-dialog {
+  padding: 0; overflow: hidden; color: var(--app-text); background: var(--app-bg);
+  border: 1px solid var(--app-border);
+}
+body .connection-groups-dialog[open] {
+  width: min(800px, calc(100vw - 32px)); height: min(538px, calc(100dvh - 36px));
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+}
+body :is(.connection-groups-dialog, .group-move-dialog) .dialog-header {
+  margin: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px 12px 20px; border-bottom: 1px solid var(--app-border); background: var(--app-surface);
+}
+body .connection-groups-dialog footer.dialog-actions {
+  justify-content: space-between; padding: 11px 18px; margin: 0;
+  background: var(--app-surface); color: var(--app-muted); min-width: 0;
+}
+.connection-groups-dialog footer button { min-width: 70px; flex: none; }
+.connection-groups-dialog footer [role=status] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.organizer-body { display: grid; grid-template-columns: minmax(158px, 26%) minmax(0, 1fr); min-height: 0; }
+.organizer-body :is(button, label) { font-size: 12px; }
+.organizer-body svg, .group-move-dialog svg { flex: none; }
+.group-sidebar {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px 8px 8px;
+  background: var(--app-panel); border-right: 1px solid var(--app-border);
+}
+.connection-group-settings { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow: auto; }
+body :is(.connection-group-settings button,.group-sidebar > button,.group-options button,.group-move-dialog > button) {
+  display: flex; align-items: center; justify-content: flex-start; gap: 9px; padding: 0 10px;
+  color: var(--app-text); border: 0; background: transparent; border-radius: 5px;
+  min-height: 34px; width: 100%; text-align: left; font-size: 12px;
+}
+.connection-group-settings button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-group-settings button small { margin-left: auto; color: var(--app-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.connection-group-settings svg, .group-options svg { color: var(--app-muted); }
+body .connection-group-settings button:hover, body .group-options button:enabled:hover { background: var(--hover-bg); }
+body .connection-group-settings button[aria-pressed=true] { background: var(--selected-bg); font-weight: 550; }
+.connection-group-settings button[aria-pressed=true] svg { color: var(--accent-muted); }
+.connection-group-settings button:nth-child(3) { margin-top: 12px; position: relative; }
+.connection-group-settings button:nth-child(3)::before {
+  content: ""; position: absolute; top: -8px; left: 6px; right: 6px; border-top: 1px solid var(--app-border);
+}
+body .group-sidebar > button { margin-top: 8px; color: var(--accent-muted); }
+.group-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 12px 18px 0; }
+.group-heading, .group-selection, .group-selection > label, [data-group-tools]:not([hidden]) { display: flex; align-items: center; }
+.group-heading, .group-selection { justify-content: space-between; flex: none; }
+.group-heading { height: 34px; gap: 8px; margin-bottom: 8px; }
+.group-heading strong { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-group-tools] { flex: none; gap: 3px; }
+body [data-group-tools] button { width: 27px; height: 27px; padding: 0; }
+body [data-group-action=remove]:hover { color: var(--error); }
+.group-filter {
+  display: flex; align-items: center; gap: 8px; padding-inline: 10px; height: 32px; flex: none;
+  border: 1px solid var(--control-border); border-radius: 5px; color: var(--app-muted);
+  background: var(--input-bg);
+}
+.group-filter:focus-within { border-color: var(--accent-focus); }
+body .group-filter input[type=search] {
+  padding: 0; background: transparent; font-size: 12px; height: 28px; flex: 1; min-width: 0;
+  border: 0; outline: none; box-shadow: none; color: var(--app-text);
+}
+.group-selection { height: 44px; border-bottom: 1px solid var(--app-border); }
+.group-selection label { gap: 10px; color: var(--app-muted); }
+.group-selection .quiet-btn { gap: 6px; }
+.connection-group-members { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.connection-group-member { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--app-border); min-height: 54px; }
+.connection-group-member:has(input:checked) { background: var(--selected-bg); }
+.group-selection > label, .connection-group-member label { padding-inline-start: 5px; }
+.connection-group-member label { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; align-self: stretch; }
+.organizer-body label { cursor: pointer; }
+body .organizer-body input[type=checkbox] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent-focus); }
+.connection-group-member label > span:last-child { display: grid; gap: 3px; min-width: 0; }
+.connection-group-member label :is(strong,small) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.connection-group-member strong { font-weight: 550; }
+.connection-group-member small { font-size: 11px; color: var(--app-muted); }
+.connection-group-member .connection-driver-icon { display: grid; place-items: center; width: 22px; flex: none; }
+.connection-group-member .connection-driver-icon svg { width: 19px; height: 19px; color: var(--driver-color); }
+body .connection-group-member .app-select-trigger {
+  min-height: 28px; height: 28px; padding: 0 8px; max-width: 36%; width: 138px;
+  background: transparent; border-color: var(--app-border); margin-right: 3px;
+}
+.group-placeholder { display: grid; justify-items: center; gap: 12px; padding-block: 30px 12px; color: var(--app-muted); }
+.group-placeholder svg { width: 28px; height: 28px; }
+body .group-edit-dialog, body .group-move-dialog { width: min(380px, calc(100vw - 32px)); }
+body .group-move-dialog[open] { display: flex; flex-direction: column; max-height: min(480px, calc(100dvh - 32px)); }
+.group-move-dialog > p { margin: 14px 18px 10px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; flex: none; }
+.group-move-dialog .group-filter { margin: 0 18px 8px; }
+.group-options { min-height: 0; padding: 0 10px; overflow: auto; overscroll-behavior: contain; }
+.group-options button span { flex: 1; overflow-wrap: anywhere; padding-block: 7px; }
+body .group-move-dialog > button { width: auto; margin-top: 8px; border-top: 1px solid var(--app-border); border-radius: 0; padding: 11px 20px; color: var(--accent-muted); flex: none; }
+.group-edit-dialog input { width: 100%; }
+.group-edit-dialog p { overflow-wrap: anywhere; line-height: 1.6; color: var(--app-muted); }
+:is(.group-move-dialog, .group-edit-dialog) [role=alert]:not(:empty) { margin: 8px 0; color: var(--error); }
+.group-move-dialog [role=alert]:not(:empty) { padding-inline: 18px; }
+.connection-group-member .source-group {
+  flex: none; max-width: 36%; padding-inline-end: 6px; color: var(--app-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.group-selection button { display: inline-flex; gap: 6px; align-items: center; }

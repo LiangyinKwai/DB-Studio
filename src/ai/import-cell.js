@@ -1,3 +1,4 @@
+import { shortcutLabel } from '../shortcut-labels.js';
 import { importCellLiteral } from '../data-transfer.js';
 import { button, element, modal, status, message, renderTable, tableValue } from './dialog.js';
 
@@ -68,7 +69,7 @@ export function editImportCell({ draft, cell, field, driver, current, onChange, 
     actions: `<button type="button" class="kb-link" data-restore><i data-kb-icon="Undo2"></i>还原文件原值</button>
       <span class="kb-spacer"></span>
       <button type="button" class="secondary-btn" data-close>取消</button>
-      <button type="button" class="primary-btn" data-save title="应用修正（⌘ / Ctrl + Enter）">应用修正</button>`,
+      <button type="button" class="primary-btn" data-save title="应用修正（${shortcutLabel("⌘ Enter")}）">应用修正</button>`,
   });
   const input = find('[data-value]'), storage = find('[data-typed] select'), error = find('[data-error]');
   const save = find('[data-save]'), restore = find('[data-restore]');

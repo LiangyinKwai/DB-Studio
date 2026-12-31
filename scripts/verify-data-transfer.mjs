@@ -2,7 +2,7 @@ import { chooseAppSelect } from './app-select-driver.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { encodeDelimited } from '../src/data-transfer.js';
@@ -21,7 +21,7 @@ const columns = [{ name: 'id', dataType: 'bigint', primaryKey: true, nullable: f
 const sourceRows = [['9007199254740993', 'alpha', '{"n":9007199254740995}', 2], ['2', 'beta', null, 3]];
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' });
   createReadStream(file).pipe(res);
 });

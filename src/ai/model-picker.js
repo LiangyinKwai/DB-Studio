@@ -67,14 +67,6 @@ export function chooseServiceModel({ ai, request, current, local }) {
   input.addEventListener('input', filter);
   input.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
-    // Clear the filter first, including the no-results state. A second Esc
-    // uses the dialog's normal cancellation path.
-    if (event.key === 'Escape' && input.value) {
-      event.preventDefault();
-      input.value = '';
-      filter();
-      return;
-    }
     if (!visible.length) return;
     if (event.key === 'PageUp' || event.key === 'PageDown') {
       event.preventDefault();

@@ -65,3 +65,12 @@ body #tableToolbarTitle[role=button] { cursor: pointer; text-decoration: underli
 /* JSON opens in a comfortable reading window; full-screen remains optional. */
 body #cellModal.cell-json-view:not(.cell-expanded) { width: min(760px, calc(100vw - 40px)); }
 body #cellModal.cell-json-view:not(.cell-expanded) #cellJsonPreview { height: min(45dvh, 440px); }
+
+/* A row field can contain exact multiline text, including a leading empty line. */
+body .mutation-field-value > textarea {
+  width: 100%; min-width: 0; min-height: 32px; max-height: 28vh;
+  padding: 6px 8px; resize: vertical; border: 1px solid var(--control-border); border-radius: 4px;
+  font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+body .mutation-field-value > textarea:focus { border-color: var(--accent-focus); outline: 1px solid var(--accent-focus); }
+body .mutation-field-value > textarea[data-mutation-value] { color: var(--syntax-keyword); }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, revealObject } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -23,7 +23,7 @@ const invoke = async (command, args) => {
 };
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -59,7 +59,7 @@ try {
   assert.equal(await key('same', 0).getAttribute('data-redis-type'), 'string'); assert.equal(await key('same', 1).getAttribute('data-redis-type'), 'hash');
   await db(1).locator(':scope > summary [data-tree-toggle]').click();
   // Cache-backed type searching and quick-open icons require no extra SCAN.
-  const scans = count('list_redis_keys'); await page.keyboard.press('Meta+k');
+  const scans = count('list_redis_keys'); await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('combobox', { name: '搜索对象', exact: true }).fill('type:stream');
   assert.equal(await page.locator('.object-quick-open-option').count(), 1);
   assert.equal(await page.locator('.object-quick-open-option .redis-key-icon--stream').count(), 1);

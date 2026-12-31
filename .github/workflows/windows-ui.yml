@@ -1,0 +1,53 @@
+name: Windows UI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/windows-ui.yml
+      - index.html
+      - package*.json
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**/*.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  renderer:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build:frontend
+      - run: npm test
+      - name: Prepare browser tests outside the application
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/browser" --ignore-scripts --no-save playwright@1.65.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $module = node -p "require('node:url').pathToFileURL(process.env.RUNNER_TEMP + '/browser/node_modules/playwright/index.mjs').href"
+          $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (!(Test-Path $chrome)) { throw 'Chrome is missing from the runner' }
+          "DB_STUDIO_PLAYWRIGHT_MODULE=$module" >> $env:GITHUB_ENV
+          "DB_STUDIO_CHROME=$chrome" >> $env:GITHUB_ENV
+      - name: Check navigation, editing, connections and local SQLite
+        shell: pwsh
+        run: |
+          $failures = @()
+          foreach ($suite in @('connection-groups','workspace-navigation','editor-assistance','query-workspace','query-target','row-insert','value-details','sqlite-workspace','redis-workspace')) {
+            Write-Output "::group::$suite"
+            node "scripts/verify-$suite.mjs"
+            if ($LASTEXITCODE) { $failures += $suite }
+            Write-Output '::endgroup::'
+          }
+          if ($failures.Count) { throw "Failed suites $($failures -join ', ')" }

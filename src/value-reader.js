@@ -9,8 +9,12 @@ import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpe
 import { tags } from '@lezer/highlight';
 
 export function valueMetrics(value) {
-  const text = String(value ?? ''); let characters = 0, lines = 1;
-  for (const char of text) { characters++; if (char === '\n') lines++; }
+  const text = String(value ?? ''); let characters = 0, lines = 1, previousCR = false;
+  for (const char of text) {
+    characters++;
+    if (char === '\r' || (char === '\n' && !previousCR)) lines++;
+    previousCR = char === '\r';
+  }
   return { characters, bytes: new TextEncoder().encode(text).length, lines };
 }
 export function valueMetricsLabel(value) {

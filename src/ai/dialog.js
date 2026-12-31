@@ -79,6 +79,18 @@ export function modal({ className, title, subtitle, symbol, body, actions }) {
   dialog.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => {
     if (!preventClose) dialog.close();
   }));
+  // Native search inputs differ across WebKit and Chromium. Consume the
+  // first Esc in a populated filter before it can close the parent sheet.
+  dialog.addEventListener('keydown', event => {
+    const input = event.target;
+    if (event.defaultPrevented || event.key !== 'Escape' || event.isComposing || event.keyCode === 229 ||
+        !input.matches('input[type=search]:not(.app-select-search)') || input.closest('dialog') !== dialog) return;
+    if (!input.value && !event.repeat) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles:true }));
+  });
   dialog.addEventListener('cancel', event => { if (preventClose) event.preventDefault(); });
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   function lock(value) {
@@ -147,12 +159,14 @@ export function reviewPager(host, { previous, jump, next }, go) {
   }
   const prev = button('', 'ChevronLeft', () => select(page - 1));
   const following = button('', 'ChevronRight', () => select(page + 1));
+  prev.title = previous;
+  following.title = next;
   prev.dataset.prev = following.dataset.next = '';
   prev.setAttribute('aria-label', previous);
   following.setAttribute('aria-label', next);
   input.addEventListener('change', () => select(input.valueAsNumber));
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter') {
+    if (!event.isComposing && event.keyCode !== 229 && event.key === 'Enter') {
       event.preventDefault();
       select(input.valueAsNumber);
       input.select();

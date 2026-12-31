@@ -19,6 +19,13 @@ test("keeps text input shortcuts inside ordinary controls", () => {
   assert.equal(canHandleGlobalShortcut(target("div", { contentEditable: true })), false);
 });
 
+test("find and replace controls inside the SQL editor never execute the underlying query", () => {
+  for (const tagName of ["input", "textarea", "select"]) {
+    assert.equal(canHandleGlobalShortcut(target(tagName, { editor: true })), false);
+  }
+  assert.equal(canHandleGlobalShortcut({ tagName: "BUTTON", closest: sel => sel === ".cm-search" ? {} : null }), false);
+});
+
 test("allows document shortcuts from non-editable controls", () => {
   assert.equal(canHandleGlobalShortcut(target("button")), true);
   assert.equal(canHandleGlobalShortcut(target("div")), true);

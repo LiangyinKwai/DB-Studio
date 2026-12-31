@@ -4,6 +4,7 @@ import { calculateWorkspaceLayout, normalizeLayout } from '../src/workspace-layo
 
 test('normalizes persisted pane sizes and collapse flags', () => {
   assert.deepEqual(normalizeLayout({ connectionsWidth: 4, objectsWidth: 999, editorSize: -2, connectionsCollapsed: true }), {
+    navigationMode: "auto", stackWidth: 268, stackHeight: 242,
     connectionsWidth: 160, objectsWidth: 460, editorSize: 0, historyHeight: 240, historyCollapsed: true,
     connectionsCollapsed: true, objectsCollapsed: false,
   });
@@ -57,4 +58,21 @@ test('collapsed panes reserve space for restore tabs without clipping the editor
       }
     }
   }
+});
+
+test('adaptive navigation shares a column without consuming the preferred wide widths', () => {
+  const prefs = normalizeLayout({ stackHeight: 900, historyCollapsed: false, historyHeight: 415 });
+  const stack = calculateWorkspaceLayout(prefs, 1060, 610, 580, true);
+  assert.equal(stack.stacked, true);
+  assert.equal(stack.mainWidth, 791);
+  assert.ok(stack.stackHeight >= 160);
+  assert.ok(580 - stack.stackHeight - stack.historyHeight - 2 >= 180);
+  assert.equal(calculateWorkspaceLayout(prefs, 1060, 610, 580, false).stacked, false);
+  assert.equal(calculateWorkspaceLayout(prefs, 1060, 610, 420, true).stacked, false);
+  assert.equal(calculateWorkspaceLayout({ navigationMode:'columns' }, 1060, 610, 580, true).stacked, false);
+  assert.equal(calculateWorkspaceLayout({ navigationMode:'stack' }, 1440, 720, 680, true).stacked, true);
+  const wide = calculateWorkspaceLayout(prefs, 1440, 720, 680, true);
+  assert.equal(wide.stacked, false);
+  assert.equal(wide.connectionsWidth, 228);
+  assert.equal(wide.objectsWidth, 260);
 });

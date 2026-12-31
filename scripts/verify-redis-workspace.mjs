@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, setTabReadOnly } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -13,7 +13,7 @@ function serve(directory) {
     const pathname = decodeURIComponent((req.url || "/").split("?")[0]);
     const relative = pathname === "/" ? "index.html" : pathname.replace(/^\//, "");
     const file = resolve(directory, relative);
-    if (!file.startsWith(`${directory}/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end("not found"); return; }
+    if (!file.startsWith(directory + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "no-store" });
     createReadStream(file).pipe(res);
   });

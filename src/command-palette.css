@@ -57,3 +57,7 @@ body .command-palette button:focus-visible { outline: 2px solid var(--accent-foc
 @media (max-height: 560px) {
   body dialog.command-palette { margin-top: 20px; max-height: calc(100dvh - 40px); }
 }
+
+body .command-palette-footer > [hidden] { display: none; }
+body .command-palette-footer .palette-reset { border: 0; padding: 1px 4px; color: var(--accent-muted); font-size: 11px; background: transparent; border-radius: 3px; }
+.command-palette-count { margin-left: auto; font-variant-numeric: tabular-nums; }

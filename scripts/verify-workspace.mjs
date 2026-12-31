@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchDatabaseBrowser, revealObject, selectPostgresTarget, setTabReadOnly } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -16,7 +16,7 @@ function serve(directory) {
     const pathname = decodeURIComponent((req.url || "/").split("?")[0]);
     const relative = pathname === "/" ? "index.html" : pathname.replace(/^\//, "");
     const file = resolve(directory, relative);
-    if (!file.startsWith(`${directory}/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end("not found"); return; }
+    if (!file.startsWith(directory + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "no-store" });
     createReadStream(file).pipe(res);
   });
@@ -307,16 +307,16 @@ await check("multi-tab SQL stays isolated and undo does not cross the first tab"
   const editor = page.locator("#sqlEditor .cm-content");
   await page.locator("#addQueryTab").click();
   const firstTab = await page.locator(".query-tab.active").getAttribute("data-tab-id");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT 'fixture_tab_a'");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT 'fixture_tab_a'");
   await page.locator("#addQueryTab").click();
   const secondTab = await page.locator(".query-tab.active").getAttribute("data-tab-id");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT 'fixture_tab_b'");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT 'fixture_tab_b'");
   await page.locator(`[data-tab-id="${firstTab}"] .tab-select`).click();
   await waitFor(() => editor.innerText().then((value) => value.includes("fixture_tab_a")), "first tab text restore");
   await page.locator(`[data-tab-id="${secondTab}"] .tab-select`).click();
   await waitFor(() => editor.innerText().then((value) => value.includes("fixture_tab_b")), "second tab text restore");
   await editor.click();
-  await page.keyboard.press("Meta+Z");
+  await page.keyboard.press("ControlOrMeta+Z");
   expect(!(await editor.innerText()).includes("fixture_tab_b"), "undo did not affect the focused second editor");
   await page.locator(`[data-tab-id="${firstTab}"] .tab-select`).click();
   expect((await editor.innerText()).includes("fixture_tab_a"), "undo history crossed into first tab");
@@ -340,7 +340,7 @@ await check("write mode executes SQL directly and supports transaction rollback"
   await selectPostgresTarget(page, "app", "public");
   await expandDatabase("app");
   const editor = page.locator("#sqlEditor .cm-content");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("UPDATE public.orders SET status = 'PAID'");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("UPDATE public.orders SET status = 'PAID'");
   const beforeMutation = calls("execute_mutation").length;
   await page.locator("#runQuery").click();
   await waitFor(() => calls("execute_mutation").length > beforeMutation, "write SQL invoke");
@@ -484,7 +484,7 @@ await check("stop query enables cancel and leaves a cancellation message", async
   const editor = page.locator("#sqlEditor .cm-content");
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
   await editor.click();
-  await page.keyboard.press("Meta+A");
+  await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.type("SELECT /* fixture_delay */ 1");
   const before = calls("cancel_query").length;
   await page.locator("#runQuery").click();
@@ -498,7 +498,7 @@ await check("stop query enables cancel and leaves a cancellation message", async
 await check("delayed query from another tab does not pollute the active tab", async () => {
   const editor = page.locator("#sqlEditor .cm-content");
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT /* fixture_big_grid */ 1");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT /* fixture_big_grid */ 1");
   await page.locator("#runQuery").click();
   await waitFor(() => page.locator("#resultGrid .db-grid-viewport").getAttribute("aria-rowcount").then((value) => value === "1001"), "large grid");
   const viewport = page.locator("#resultGrid .db-grid-viewport");
@@ -513,7 +513,7 @@ await check("delayed query from another tab does not pollute the active tab", as
   const messageTabId = await page.locator(".query-tab.active").getAttribute("data-tab-id");
   await page.locator("#addQueryTab").click();
   await selectPostgresTarget(page, "app", "public");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT /* fixture_delay */ 1");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT /* fixture_delay */ 1");
   await page.locator("#runQuery").click();
   await waitFor(() => calls("execute_query").some((entry) => /fixture_delay/.test(entry.args?.request?.sql || "")), "delayed query");
   const queryId = calls("execute_query").at(-1).args.request.queryId;
@@ -536,7 +536,7 @@ await check("late errors remain attached to the background tab", async () => {
   await selectPostgresTarget(page, "app", "public");
   const editor = page.locator("#sqlEditor .cm-content");
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT /* fixture_delay_error */ 1");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT /* fixture_delay_error */ 1");
   await page.locator("#runQuery").click();
   await waitFor(() => calls("execute_query").some((entry) => /fixture_delay_error/.test(entry.args?.request?.sql || "")), "delayed error query");
   const queryId = calls("execute_query").at(-1).args.request.queryId;
@@ -551,7 +551,7 @@ await check("result filter changes the visible count and exported data per tab",
   await page.locator(".query-tab").first().locator(".tab-select").click();
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
   const editor = page.locator("#sqlEditor .cm-content");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT /* fixture_filter */ 1");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT /* fixture_filter */ 1");
   await page.locator("#runQuery").click();
   await waitFor(() => page.locator("#resultCount").innerText().then((value) => value.trim() === "4"), "filter result");
   await page.locator("#resultFilter").fill("needle");
@@ -572,7 +572,7 @@ await check("Ctrl/Cmd+Enter in connection modal does not run SQL", async () => {
   const before = calls("execute_query").length;
   await page.locator("#newConnection").click();
   expect(await page.locator("#connectionModal").evaluate((node) => node.open), "connection modal did not open");
-  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
   await new Promise((resolve) => setTimeout(resolve, 120));
   expect(calls("execute_query").length === before, "modal shortcut executed a query");
   await page.locator("#cancelConnection").click();
@@ -849,7 +849,7 @@ await check("1000x100 result grid keeps bounded DOM while exposing two-axis scro
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
   await page.locator("#resultFilter").fill("");
   const editor = page.locator("#sqlEditor .cm-content");
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT /* fixture_big_grid */ 1");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT /* fixture_big_grid */ 1");
   await page.locator("#runQuery").click();
   await waitFor(() => page.locator("#resultGrid .db-grid-viewport").getAttribute("aria-rowcount").then((value) => value === "1001"), "large result grid");
   const metrics = await page.locator("#resultGrid .db-grid-viewport").evaluate((node) => ({
@@ -889,7 +889,7 @@ await check("structure detail and PostgreSQL syntax highlighting are visible", a
   await page.locator("#addQueryTab").click();
   const editor = page.locator("#sqlEditor .cm-content");
   if (await page.locator("#openTableSql").isVisible()) await page.locator("#openTableSql").click();
-  await editor.click(); await page.keyboard.press("Meta+A"); await page.keyboard.type("SELECT * FROM public.orders WHERE status = 'ACTIVE'");
+  await editor.click(); await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.type("SELECT * FROM public.orders WHERE status = 'ACTIVE'");
   const classes = await page.locator(".cm-line span").evaluateAll((nodes) => nodes.map((node) => node.className).filter(Boolean));
   expect(classes.some((name) => /tok-|ͼ/.test(name)), `SQL syntax spans missing (${classes.join(",")})`);
 });

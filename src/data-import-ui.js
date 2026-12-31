@@ -22,7 +22,7 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
   const smart = sqlite || docker, ordinary = !postgres || table.kind === 'table';
   if (sqlite) table = { ...table, columns: sqliteImportFields(table) };
   const { dialog, find, show, lock } = modal({
-    className: 'data-import-dialog', title: smart ? '智能导入' : '导入数据', subtitle: docker ? '仅新增记录 · 可在本机 Docker 隔离预演' : '仅新增记录，保留已有数据', symbol: 'FileSpreadsheet',
+    className: 'data-import-dialog', title: '导入数据', subtitle: docker && onPreview ? '仅新增记录 · 可在本机 Docker 隔离预演' : '仅新增记录，保留已有数据', symbol: 'FileSpreadsheet',
     body: `<div class="kb-source-panel">
       <div class="kb-file"><small data-format></small><strong class="data-import-file kb-ellipsis"></strong></div>
       <i data-kb-icon="ArrowRight" data-size="18"></i>
@@ -48,7 +48,7 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
       <button class="kb-link" type="button" data-edit-cell disabled>修正单元格</button>
       <button class="kb-link" type="button" data-inspect hidden><i data-kb-icon="ScanEye"></i>逐行检查</button>
     </div>
-    <div class="data-import-preview kb-grid" tabindex="0" aria-label="导入数据预览，可用方向键选择单元格，按回车修正，Alt 加上箭头定位映射"></div>
+    <div class="data-import-preview kb-grid" tabindex="0" aria-label="导入数据预览，方向键选择单元格，Home 和 End 定位首尾列，PageUp 和 PageDown 翻页，回车修正，Alt 加上箭头定位映射"></div>
     <div class="kb-row kb-revisions" data-revisions hidden>
       <span data-revision-count class="kb-grow" role="status"></span>
       <button class="kb-link" type="button" data-compare-cells><i data-kb-icon="GitCompareArrows"></i>核对修正</button>
@@ -482,7 +482,16 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
   }
   dialog.addEventListener('close', () => { generation++; reader?.abort(); cancelJob(); clearTicket(); });
   async function rehearse(locate) {
-    if (busy) { if (job) cancelJob(); return; }
+    if (busy) {
+      if (job) {
+        cancelJob();
+        const stop = locate ? inspect : trial;
+        stop.disabled = true;
+        stop.textContent = '正在停止…';
+        status(report, '正在停止，已保留当前映射和修正。', 'pending');
+      }
+      return;
+    }
     if (!sql || !onPreview || pendingCount) return;
     if (docker) needsNewTrial = true;
     clearTicket();
@@ -503,6 +512,9 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
       if (!dialog.open || !job) {
         if (result?.ticket) onDiscard?.(result.ticket);
         if (!dialog.open) return;
+        issues.hidden = !review.hasIssues;
+        status(report, '已停止预演，当前映射和修正已保留。');
+        return;
       }
       if (!result) {
         issues.hidden = !review.hasIssues;
@@ -513,7 +525,6 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
         replica.hidden = false;
         replica.replaceChildren(icon('Container'), replicaSummary(result.replica));
       }
-      if (!job) throw Error('操作已停止');
       if (locate) {
         conflicts = result.issues;
         enumChoices = postgres ? result.enumChoices || [] : [];
@@ -559,7 +570,8 @@ export function openDataImport({ file, format, table, driver, targetLabel, ai, o
     } catch (error) {
       if (ticket) clearTicket();
       issues.hidden = !review.hasIssues;
-      status(report, `${locate ? '逐行检查失败' : '试导入未通过'} · ${message(error)}。原库未修改。`, 'error');
+      if (!job) status(report, '已停止预演，当前映射和修正已保留。');
+      else status(report, `${locate ? '逐行检查失败' : '试导入未通过'} · ${message(error)}。原库未修改。`, 'error');
     } finally {
       busy = job = null;
       // The app may have been suspended while the report was in transit.

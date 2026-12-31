@@ -10,7 +10,7 @@ export function normalizeConnectionGroups(value) {
   return {
     groups,
     assignments: Object.fromEntries(Object.entries(value?.assignments || {}).filter(([, id]) => ids.has(id))),
-    collapsed: (Array.isArray(value?.collapsed) ? value.collapsed : []).filter(id => id === '' || ids.has(id)),
+    collapsed: [...new Set(Array.isArray(value?.collapsed) ? value.collapsed : [])].filter(id => id === '' || ids.has(id)),
   };
 }
 
@@ -28,16 +28,38 @@ export function createConnectionGroupStore(storage) {
   const validateName = (name, excluding) => {
     name = name.trim();
     if (!name || name.length > 60) throw new Error('分组名称需要 1–60 个字符');
+    if (['全部连接', '未分组'].includes(name)) throw new Error('请换一个分组名称，这是系统分组');
     if (value.groups.some(g => g.id !== excluding && g.name.toLowerCase() === name.toLowerCase())) throw new Error('已有同名分组');
     return name;
   };
+  const groupFor = id => Object.hasOwn(value.assignments, id) ? value.assignments[id] : '';
+  function moveMany(connectionIds, groupId) {
+    if (groupId !== '' && !value.groups.some(g => g.id === groupId)) throw new Error('分组已不存在');
+    const ids = [...new Set(connectionIds)].filter(id => groupFor(id) !== groupId);
+    if (ids.length) commit(next => {
+      const assignments = new Map(Object.entries(next.assignments));
+      for (const id of ids) {
+        if (groupId) assignments.set(id, groupId);
+        else assignments.delete(id);
+      }
+      next.assignments = Object.fromEntries(assignments);
+    });
+    return ids.length;
+  }
   return {
     snapshot: () => structuredClone(value),
-    groupFor: id => Object.hasOwn(value.assignments, id) ? value.assignments[id] : '',
-    add(name) {
+    groupFor, moveMany,
+    nameFor(id) {
+      const group = groupFor(id);
+      return group ? value.groups.find(g => g.id === group)?.name : '未分组';
+    },
+    add(name, members = []) {
       name = validateName(name);
       const id = globalThis.crypto.randomUUID();
-      commit(next => next.groups.push({ id, name }));
+      commit(next => {
+        next.groups.push({ id, name });
+        next.assignments = { ...next.assignments, ...Object.fromEntries(members.map(member => [member, id])) };
+      });
       return id;
     },
     rename(id, name) {
@@ -48,10 +70,17 @@ export function createConnectionGroupStore(storage) {
     remove(id) {
       commit(next => { next.groups = next.groups.filter(g => g.id !== id); next.assignments = Object.fromEntries(Object.entries(next.assignments).filter(([, group]) => group !== id)); });
     },
-    move(connectionId, groupId) {
-      if (groupId && !value.groups.some(g => g.id === groupId)) throw new Error('分组已不存在');
-      commit(next => { if (groupId) next.assignments[connectionId] = groupId; else delete next.assignments[connectionId]; });
+    move(connectionId, groupId) { return moveMany([connectionId], groupId); },
+    reorder(id, offset) {
+      const index = value.groups.findIndex(group => group.id === id);
+      if (index === -1 || ![-1, 1].includes(offset) || !value.groups[index + offset]) return false;
+      commit(next => {
+        const [group] = next.groups.splice(index, 1);
+        next.groups.splice(index + offset, 0, group);
+      });
+      return true;
     },
+    collapseAll(collapsed) { commit(next => { next.collapsed = collapsed ? [...next.groups.map(g => g.id), ''] : []; }); },
     collapse(id, collapsed) { commit(next => { next.collapsed = next.collapsed.filter(item => item !== id); if (collapsed) next.collapsed.push(id); }); },
   };
 }

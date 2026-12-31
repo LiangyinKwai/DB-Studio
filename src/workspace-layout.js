@@ -1,6 +1,9 @@
 const DEFAULT_LAYOUT = Object.freeze({
   connectionsWidth: 228,
   objectsWidth: 260,
+  navigationMode: "auto",
+  stackWidth: 268,
+  stackHeight: 242,
   editorSize: 40,
   historyHeight: 240,
   historyCollapsed: true,
@@ -17,6 +20,9 @@ const LIMITS = Object.freeze({
   editorMin: 100,
   resultsMin: 180,
   connectionsSectionMin: 160,
+  objectsSectionMin: 180,
+  stackMin: 222,
+  stackMax: 420,
   historyHeading: 48,
   historyExpandedMin: 132,
   columnSeparator: 1,
@@ -31,6 +37,9 @@ const numberOr = (value, fallback) =>
 export function normalizeLayout(value = {}) {
   if (!value || typeof value !== "object") value = {};
   return {
+    navigationMode: ["columns", "stack"].includes(value.navigationMode) ? value.navigationMode : "auto",
+    stackWidth: clamp(numberOr(value.stackWidth, DEFAULT_LAYOUT.stackWidth), LIMITS.stackMin, LIMITS.stackMax),
+    stackHeight: Math.max(LIMITS.connectionsSectionMin, numberOr(value.stackHeight, DEFAULT_LAYOUT.stackHeight)),
     connectionsWidth: clamp(
       numberOr(value.connectionsWidth, DEFAULT_LAYOUT.connectionsWidth),
       LIMITS.connectionsMin,
@@ -57,7 +66,7 @@ export function normalizeLayout(value = {}) {
 }
 
 /** Fit preferred pane sizes to the current window without discarding saved preferences. */
-export function calculateWorkspaceLayout(preferences, width, height, sidebarHeight = height) {
+export function calculateWorkspaceLayout(preferences, width, height, sidebarHeight = height, hasObjects = false) {
   const layout = normalizeLayout(preferences);
   width = Math.max(0, numberOr(width, 0));
   height = Math.max(
@@ -77,13 +86,20 @@ export function calculateWorkspaceLayout(preferences, width, height, sidebarHeig
 
   let connectionsWidth = connectionsVisible ? layout.connectionsWidth : 0;
   let objectsWidth = objectsVisible ? layout.objectsWidth : 0;
+  const stacked = hasObjects && connectionsVisible && objectsVisible
+    && sidebarHeight >= LIMITS.connectionsSectionMin + LIMITS.objectsSectionMin + LIMITS.historyExpandedMin + 2
+    && (layout.navigationMode === "stack" || (layout.navigationMode === "auto" && width < 1240));
   const separators =
-    (Number(connectionsVisible) + Number(objectsVisible)) *
+    (Number(connectionsVisible) + Number(objectsVisible && !stacked)) *
     LIMITS.columnSeparator;
   const connectionsRailWidth = connectionsVisible ? 0 : LIMITS.restoreRail;
   const objectsRailWidth = objectsVisible ? 0 : LIMITS.restoreRail;
   const railSpace = connectionsRailWidth + objectsRailWidth;
   const available = Math.max(0, width - LIMITS.mainMin - separators - railSpace);
+  if (stacked) {
+    connectionsWidth = Math.min(available, layout.stackWidth);
+    objectsWidth = 0;
+  }
   const overflow = Math.max(0, connectionsWidth + objectsWidth - available);
   if (overflow > 0) {
     const connectionsSlack = connectionsVisible
@@ -107,13 +123,18 @@ export function calculateWorkspaceLayout(preferences, width, height, sidebarHeig
   );
   const historyAvailable = Math.max(0, Math.floor(numberOr(sidebarHeight, 0)) - LIMITS.rowSeparator);
   const historyCollapsedHeight = Math.min(LIMITS.historyHeading, historyAvailable);
-  const historyMaxHeight = Math.max(historyCollapsedHeight, historyAvailable - LIMITS.connectionsSectionMin);
+  const objectsReserve = stacked ? LIMITS.objectsSectionMin + LIMITS.rowSeparator : 0;
+  const historyMaxHeight = Math.max(historyCollapsedHeight, historyAvailable - LIMITS.connectionsSectionMin - objectsReserve);
   const historyResizable = connectionsVisible && historyMaxHeight >= LIMITS.historyExpandedMin;
   const historyExpanded = historyResizable && !layout.historyCollapsed;
   const historyHeight = historyExpanded
     ? Math.round(clamp(layout.historyHeight, LIMITS.historyExpandedMin, historyMaxHeight))
     : historyCollapsedHeight;
+  const stackMax = historyAvailable - historyHeight - objectsReserve;
   return {
+    stacked,
+    stackMax,
+    stackHeight: stacked ? Math.min(stackMax, Math.round(layout.stackHeight)) : 0,
     connectionsVisible,
     objectsVisible,
     connectionsWidth,
@@ -123,7 +144,7 @@ export function calculateWorkspaceLayout(preferences, width, height, sidebarHeig
     connectionsMax: Math.max(
       LIMITS.connectionsMin,
       Math.min(
-        LIMITS.connectionsMax,
+        stacked ? LIMITS.stackMax : LIMITS.connectionsMax,
         width - LIMITS.mainMin - separators - railSpace - objectsWidth,
       ),
     ),
@@ -162,6 +183,8 @@ export function initWorkspaceLayout({
     "editorPane",
     "editorFooter",
     "sidebarSplit",
+    "navigationMode",
+    "stackSplitter",
     "connectionsSplitter",
     "objectsSplitter",
     "editorSplitter",
@@ -185,6 +208,7 @@ export function initWorkspaceLayout({
   } catch {
     preferences = normalizeLayout();
   }
+  let hasObjects = false;
   let applied;
   let frame = 0;
   let drag = null;
@@ -195,6 +219,7 @@ export function initWorkspaceLayout({
     elements.workspaceBody.clientWidth,
     elements.editorResult.clientHeight - (elements.editorResult.classList.contains('has-editor-footer') ? elements.editorFooter.offsetHeight : 0),
     elements.sidebarSplit.clientHeight,
+    hasObjects,
   ];
   const listen = (element, event, handler, options) => {
     element.addEventListener(event, handler, options);
@@ -219,6 +244,8 @@ export function initWorkspaceLayout({
   const summaryHeightProperty = "--summary-results-height";
   rootStyle.setProperty("--summary-editor-minimum", `${LIMITS.editorMin + LIMITS.rowSeparator + 37}px`);
   const separatorSizes = (kind) => {
+    if (kind === "stack") return [LIMITS.connectionsSectionMin, applied.stackMax, applied.stackHeight];
+    if (kind === "connections" && applied.stacked) return [LIMITS.stackMin, applied.connectionsMax, applied.connectionsWidth];
     if (kind === "history") {
       return [
         historyPosition(applied, applied.historyMaxHeight),
@@ -236,6 +263,27 @@ export function initWorkspaceLayout({
     frame = 0;
     if (destroyed) return;
     applied = calculateWorkspaceLayout(preferences, ...sizes());
+    const { stacked } = applied;
+    if (elements.navigationMode.value !== preferences.navigationMode) {
+      elements.navigationMode.value = preferences.navigationMode;
+    }
+    // Move the existing tree once on a layout transition. A second tree
+    // would duplicate IDs, lose loaded nodes and disrupt keyboard focus.
+    const container = stacked ? elements.sidebarSplit : elements.workspaceBody;
+    if (elements.objectsPane.parentElement !== container) {
+      const before = stacked ? elements.historySplitter : elements.objectsSplitter;
+      const focused = elements.objectsPane.contains(document.activeElement) && document.activeElement;
+      if (container.moveBefore) container.moveBefore(elements.objectsPane, before);
+      else {
+        container.insertBefore(elements.objectsPane, before);
+        if (focused && applied.objectsVisible) focused.focus({ preventScroll: true });
+      }
+    }
+    document.body.classList.toggle("stacked-navigation", stacked);
+    elements.stackSplitter.hidden = !stacked;
+    elements.objectsSplitter.hidden = stacked;
+    rootStyle.setProperty("--stack-height", `${applied.stackHeight}px`);
+    if (stacked) setSeparator(elements.stackSplitter, ...separatorSizes("stack"));
     rootStyle.setProperty(
       "--connections-width",
       `${applied.connectionsWidth}px`,
@@ -260,15 +308,13 @@ export function initWorkspaceLayout({
       elements[`${kind}Rail`].hidden = visible;
       pane.inert = !visible;
       rootStyle.setProperty(`--${kind}-track-width`, `${applied[`${kind}Width`] + applied[`${kind}RailWidth`]}px`);
-      rootStyle.setProperty(`--${kind}-splitter-width`, `${visible ? LIMITS.columnSeparator : 0}px`);
+      rootStyle.setProperty(`--${kind}-splitter-width`, `${visible && !(kind === "objects" && stacked) ? LIMITS.columnSeparator : 0}px`);
       toggle.setAttribute("aria-expanded", String(visible));
       if (lostFocus) toggle.focus({ preventScroll: true });
     }
     setSeparator(
       elements.connectionsSplitter,
-      LIMITS.connectionsMin,
-      applied.connectionsMax,
-      applied.connectionsWidth,
+      ...separatorSizes("connections"),
       applied.connectionsVisible,
     );
     setSeparator(
@@ -276,7 +322,7 @@ export function initWorkspaceLayout({
       LIMITS.objectsMin,
       applied.objectsMax,
       applied.objectsWidth,
-      applied.objectsVisible,
+      applied.objectsVisible && !stacked,
     );
     setSeparator(
       elements.editorSplitter,
@@ -292,7 +338,11 @@ export function initWorkspaceLayout({
   };
   const adjust = (kind, value) => {
     const current = calculateWorkspaceLayout(preferences, ...sizes());
-    if (kind === "history") {
+    if (kind === "stack") {
+      preferences.stackHeight = clamp(value, LIMITS.connectionsSectionMin, current.stackMax);
+    } else if (current.stacked && kind === "connections") {
+      preferences.stackWidth = clamp(value, LIMITS.stackMin, current.connectionsMax);
+    } else if (kind === "history") {
       const height = current.historyAvailable - value;
       const beforeDrag = drag?.kind === "history" ? drag.preferences : null;
       preferences.historyCollapsed = height <= current.historyCollapsedHeight + 8;
@@ -338,10 +388,10 @@ export function initWorkspaceLayout({
     flush();
     if (!cancelled && previous.moved) persist();
   };
-  for (const kind of ["connections", "objects", "editor", "history"]) {
+  for (const kind of ["connections", "objects", "editor", "history", "stack"]) {
     const element = elements[`${kind}Splitter`];
-    const horizontal = kind === "editor" || kind === "history";
-    if (kind !== "history") element.setAttribute("aria-controls", `${kind}Pane`);
+    const horizontal = ["editor", "history", "stack"].includes(kind);
+    if (!["history", "stack"].includes(kind)) element.setAttribute("aria-controls", `${kind}Pane`);
     element.setAttribute(
       "aria-orientation",
       horizontal ? "horizontal" : "vertical",
@@ -430,13 +480,21 @@ export function initWorkspaceLayout({
         flush();
         return;
       }
-      const key = kind === "history" ? "historyHeight" : kind === "editor" ? "editorSize" : `${kind}Width`;
+      const key = kind === "stack" ? "stackHeight" : kind === "connections" && applied.stacked ? "stackWidth"
+        : kind === "history" ? "historyHeight" : kind === "editor" ? "editorSize" : `${kind}Width`;
       preferences[key] = DEFAULT_LAYOUT[key];
       if (kind === "history") preferences.historyCollapsed = false;
       flush();
       persist();
     });
   }
+  listen(elements.navigationMode, "change", () => {
+    finishDrag(true);
+    preferences.navigationMode = elements.navigationMode.value;
+    if (preferences.navigationMode !== "auto") preferences.objectsCollapsed = preferences.connectionsCollapsed = false;
+    flush();
+    persist();
+  });
   listen(elements.toggleHistory, "click", () => {
     finishDrag(true);
     preferences.historyCollapsed = !preferences.historyCollapsed;
@@ -493,6 +551,11 @@ export function initWorkspaceLayout({
   listen(window, "blur", () => finishDrag(true));
   render();
   return {
+    setHasObjects(value) {
+      if (hasObjects === value) return;
+      hasObjects = value;
+      flush();
+    },
     showPane(kind) {
       if (["connections", "objects"].includes(kind)) setPaneVisible(kind, true);
     },

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from './playwright-import.mjs';
+import { launchDatabaseBrowser } from './playwright-import.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = resolve(root, 'output/playwright/column-navigator');
@@ -25,14 +25,14 @@ const server = createServer((req, res) => {
   const pathname = decodeURIComponent((req.url || '/').split('?')[0]);
   if (pathname === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
   const file = resolve(root, pathname.slice(1));
-  if (!file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(root + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'text/plain' });
   createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 let browser;
 try {
-  browser = await chromium.launch({ headless: true, executablePath: process.env.DB_STUDIO_CHROME });
+  browser = await launchDatabaseBrowser();
   const page = await browser.newPage({ viewport: { width: 1060, height: 720 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -47,6 +47,9 @@ try {
   });
   await page.locator('#open').click();
   const search = page.getByRole('combobox', { name: '搜索列' });
+  await search.fill('#76');
+  assert.equal(await page.getByRole('option').count(), 1);
+  assert.equal(await page.getByRole('option').getAttribute('data-column-index'), '75');
   await search.fill('jsonb');
   assert.equal(await page.getByRole('option').count(), 1);
   await search.press('Enter');
@@ -70,6 +73,15 @@ try {
   // Esc restores the launching control, and empty searches cannot activate an old choice.
   await page.locator('#open').click();
   await search.fill('missing column');
+  assert.equal(await search.getAttribute('aria-expanded'), 'false');
+  assert.equal(await search.getAttribute('aria-activedescendant'), null);
+  const clear = page.getByRole('button', { name: '清空搜索' });
+  await clear.click();
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await search.getAttribute('aria-expanded'), 'true');
+  assert.ok(await search.evaluate(node => node === document.activeElement));
+  assert.ok(await search.getAttribute('aria-activedescendant'));
+  await search.fill('missing column');
   await search.press('Enter');
   assert.equal(await page.evaluate(() => navigatorPanel.isOpen), true);
   await search.press('Escape');
@@ -83,6 +95,9 @@ try {
   await search.press('Enter');
   assert.match(await page.locator('.column-navigator-empty').textContent(), /结果已变化/);
   assert.equal(await page.evaluate(() => grid.activeCell), null);
+  await search.fill('field');
+  assert.equal(await page.getByRole('option').count(), 0);
+  assert.ok(await clear.isHidden(), 'clearing must never bring old results back');
   await search.press('Escape');
   // Header-only results remain navigable. Untrusted names remain plain text.
   await page.evaluate(() => grid.setResult({ columns: Array.from({ length: 100 }, (_, index) => ({ name: index === 80 ? '<unsafe & duplicate>' : 'field_' + index, dataType: 'text' })), rows: [] }));
@@ -134,7 +149,7 @@ try {
     assert.equal(await cell.textContent(), longValue);
   }
   assert.deepEqual(errors, []);
-  console.log('Column navigation browser verification passed (100 columns, 400 rows, preserved edits/selections, 5 themes, narrow viewport).');
+  console.log('Column navigation browser verification passed (100 columns, 400 rows, preserved edits/selections, both themes, narrow viewport).');
 } finally {
   await browser?.close();
   await new Promise(done => server.close(done));

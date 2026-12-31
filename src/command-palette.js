@@ -1,4 +1,4 @@
-import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
+import { bindPaletteInput, paletteFeedback, selectPaletteOption } from './command-palette-input.js';
 
 const normalizeSearch = (value) => String(value ?? "").normalize("NFKC").toLocaleLowerCase().trim();
 
@@ -62,7 +62,7 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
     <div class="command-palette-search">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
       <input type="text" role="combobox" aria-label="搜索快速操作" aria-autocomplete="list" aria-controls="${prefix}-list" aria-expanded="false" placeholder="输入命令或名称…" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button type="button" class="command-palette-close" aria-label="关闭快速操作" title="关闭（Esc）"><kbd>Esc</kbd></button>
+      <button type="button" class="command-palette-close" tabindex="0" aria-label="关闭快速操作" title="关闭（Esc）"><kbd>Esc</kbd></button>
     </div>
     <div class="command-palette-results" id="${prefix}-list" role="listbox" aria-label="可用操作"></div>
     <div class="command-palette-empty" hidden>
@@ -182,24 +182,25 @@ export function createCommandPalette({ getCommands, onError = console.error, tit
       results.append(group);
     }
     empty.hidden = visible.length > 0;
-    results.hidden = visible.length === 0;
     if (!visible.length) {
       empty.querySelector('strong').textContent = commands.length ? '没有匹配项' : emptyTitle;
       empty.querySelector('span').textContent = commands.length ? '调整关键词或清空搜索。' : emptyDescription;
     }
     count.textContent = `${visible.length} 项`;
     results.scrollTop = 0;
-    select(visible.findIndex((command) => !command.disabled), dialog.open);
+    const first = visible.findIndex(command => !command.disabled);
+    feedback(visible.length > 0, first >= 0);
+    select(first, dialog.open);
   };
 
-  const open = (initialQuery = "") => {
+  const feedback = paletteFeedback(input, results, dialog.querySelector(".command-palette-footer > span"), render);
+  const open = (initialQuery = "", trigger = document.activeElement) => {
     try {
       commands = getCommands();
-      if (!dialog.open) previousFocus = document.activeElement;
+      if (!dialog.open) previousFocus = trigger;
       input.value = String(initialQuery ?? "");
       render();
       if (!dialog.open) dialog.showModal();
-      input.setAttribute("aria-expanded", "true");
       input.focus({ preventScroll: true });
       if (selectedIndex > 0) select(selectedIndex);
     } catch (error) {

@@ -52,3 +52,7 @@ body .object-quick-open button:focus-visible { outline: 2px solid var(--accent-f
 @media (max-height: 560px) {
   body dialog.object-quick-open { margin-top: 20px; max-height: calc(100dvh - 40px); }
 }
+
+body .object-quick-open-footer > [hidden] { display: none; }
+body .object-quick-open-footer .palette-reset { border: 0; padding: 1px 4px; color: var(--accent-muted); font-size: 11px; background: transparent; border-radius: 3px; }
+.object-quick-open-count { margin-left: auto; font-variant-numeric: tabular-nums; }

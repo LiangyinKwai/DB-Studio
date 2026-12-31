@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, selectPostgresTarget } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -15,7 +15,7 @@ fixture.profiles.push({ id: "mysql-local", name: "MySQL 开发库", driver: "mys
 const server = createServer((req, res) => {
   const relative = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//, "") || "index.html";
   const file = resolve(dist, relative);
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404); res.end(); return;
   }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png" }[extname(file)] || "application/octet-stream" });
@@ -43,7 +43,7 @@ try {
   const editor = page.locator("#sqlEditor .cm-content");
   async function typeSql(text) {
     await editor.click();
-    await page.keyboard.press("Meta+A");
+    await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.insertText(text);
     await page.keyboard.press("Control+Space");
   }
@@ -57,7 +57,7 @@ try {
     await page.keyboard.press("Escape");
   }
   await editor.click();
-  await page.keyboard.press("Meta+A");
+  await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.type("SELECT * FROM orders WHERE st", { delay: 15 });
   await page.locator(".cm-completionLabel").filter({ hasText: /^status$/ }).waitFor();
   await page.screenshot({ path: resolve(evidence, "field-completion.png") });
@@ -104,7 +104,7 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   expect(await page.locator("#connectionsPane").isHidden() && await page.locator("#objectsPane").isHidden(), "hidden panes not persisted");
   expect(await page.locator("#toggleConnections").isVisible() && await page.locator("#toggleObjects").isVisible(), "collapsed layout has no local restore controls");
-  await page.keyboard.press("Meta+Shift+k");
+  await page.keyboard.press("ControlOrMeta+Shift+k");
   expect(await page.locator("#objectsPane").isVisible(), "search shortcut did not restore objects");
   expect(await page.locator("#objectSearch").evaluate((node) => document.activeElement === node), "search shortcut failed to focus search");
   expect(await page.locator("#connectionsPane").isHidden(), "search shortcut changed the other pane");

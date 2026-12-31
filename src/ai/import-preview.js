@@ -4,6 +4,27 @@ const recordPage = 10;
 const issuePage = 50;
 const format = n => n.toLocaleString();
 
+// Use source coordinates even when a horizontal jump or page change removes
+// the current TD from the DOM. Records start at one, source columns at zero.
+export function movePreviewCell({ row, column }, key, records, columns, edge = false) {
+  if (!records || !columns) return null;
+  switch (key) {
+    case 'ArrowUp': row = edge ? 1 : row - 1; break;
+    case 'ArrowDown': row = edge ? records : row + 1; break;
+    case 'ArrowLeft': column = edge ? 0 : column - 1; break;
+    case 'ArrowRight': column = edge ? columns - 1 : column + 1; break;
+    case 'Home': column = 0; if (edge) row = 1; break;
+    case 'End': column = columns - 1; if (edge) row = records; break;
+    case 'PageUp': row -= recordPage; break;
+    case 'PageDown': row += recordPage; break;
+    default: return null;
+  }
+  return {
+    row: Math.max(1, Math.min(records, row)),
+    column: Math.max(0, Math.min(columns - 1, column)),
+  };
+}
+
 // Use structured fields only. Server messages may contain individual values
 // and must never produce one menu option per failed record.
 export function issueGroups(items) {
@@ -28,16 +49,20 @@ export function issueGroups(items) {
 // Render a bounded window even for a 10,000-row source. All row numbers refer
 // to original data records, never physical lines in a CSV with embedded LF.
 function pager(host, label, go) {
-  const prev = button('', 'ChevronLeft', () => go(-1));
-  const next = button('', 'ChevronRight', () => go(1));
+  const step = direction => event => {
+    if (event.currentTarget.getAttribute('aria-disabled') !== 'true') go(direction);
+  };
+  const prev = button('', 'ChevronLeft', step(-1));
+  const next = button('', 'ChevronRight', step(1));
   prev.title = '上一页' + label;
   next.title = '下一页' + label;
   for (const control of [prev, next]) control.setAttribute('aria-label', control.title);
   host.append(prev, next);
   return (offset, count, size) => {
     host.hidden = size <= count;
-    prev.disabled = offset === 0;
-    next.disabled = offset + count >= size;
+    // Keep keyboard focus on the page trigger at either boundary.
+    prev.setAttribute('aria-disabled', String(offset === 0));
+    next.setAttribute('aria-disabled', String(offset + count >= size));
   };
 }
 
@@ -78,11 +103,17 @@ export function createRecordReview(find, { edit, changed, review, canEdit, locat
     if (!td) return;
     active = cell;
     const last = preview.querySelector('.kb-current-cell');
-    if (last) { last.classList.remove('kb-current-cell'); last.tabIndex = -1; }
+    if (last) {
+      last.classList.remove('kb-current-cell');
+      last.removeAttribute('aria-current');
+      last.tabIndex = -1;
+    }
+    preview.tabIndex = -1;
     const head = preview.querySelector('thead tr');
     head.querySelector('.kb-current-heading')?.classList.remove('kb-current-heading');
     head.cells[cell.column + 1].classList.add('kb-current-heading');
     td.classList.add('kb-current-cell');
+    td.setAttribute('aria-current', 'true');
     td.tabIndex = 0;
     editButton.title = `修正第 ${format(cell.row)} 条 · ${data.columns[cell.column]}（Enter 或 F2）`;
     locateButton.title = `定位「${data.columns[cell.column]}」的字段映射（Alt + ↑）`;
@@ -120,29 +151,30 @@ export function createRecordReview(find, { edit, changed, review, canEdit, locat
     const td = event.target.closest('td');
     if (!td?.cellIndex || !canEdit()) return;
     select({ row: offset + td.parentElement.sectionRowIndex + 1, column: td.cellIndex - 1 });
+    if (window.getSelection()?.isCollapsed) td.focus({ preventScroll: true });
     if (event.type === 'dblclick') openCell();
   }
   preview.addEventListener('click', clicked);
   preview.addEventListener('dblclick', clicked);
   preview.addEventListener('keydown', event => {
-    if (!data || !canEdit() || event.isComposing || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (!data || !canEdit() || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+    const edge = event.metaKey || event.ctrlKey;
     if (event.altKey) {
-      if (event.key === 'ArrowUp' && active) { event.preventDefault(); locateActive(); }
+      if (!edge && event.key === 'ArrowUp' && active) { event.preventDefault(); locateActive(); }
       return;
     }
-    if (event.key === 'Enter' || event.key === 'F2') {
+    if (!edge && (event.key === 'Enter' || event.key === 'F2')) {
       event.preventDefault();
+      if (event.repeat) return;
       if (!active) select({ row: offset + 1, column: 0 });
       openCell();
       return;
     }
-    if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key)) return;
+    const next = movePreviewCell(active || { row: offset + 1, column: 0 },
+      event.key, data.rows.length, data.columns.length, edge);
+    if (!next) return;
     event.preventDefault();
-    const { row, column } = active || { row: offset + 1, column: 0 };
-    reveal({
-      row: Math.min(data.rows.length, Math.max(1, row + (event.key === 'ArrowDown') - (event.key === 'ArrowUp'))),
-      column: Math.min(data.columns.length - 1, Math.max(0, column + (event.key === 'ArrowRight') - (event.key === 'ArrowLeft'))),
-    });
+    reveal(next);
   });
 
   function show(start = 0, selected) {
@@ -153,9 +185,14 @@ export function createRecordReview(find, { edit, changed, review, canEdit, locat
     rows(offset, recordPage, size);
     jump.hidden = size <= recordPage;
     jump.value = '';
+    jump.setCustomValidity('');
     jump.placeholder = '跳至第几条';
     range.textContent = size <= recordPage ? `全部 ${size} 行` : `${format(offset + 1)}–${format(end)} / ${format(size)} 行`;
     renderTable(preview, data.columns, data.rows.slice(offset, end), { numbers: true, start: offset + 1, kind: 'import' });
+    preview.tabIndex = 0;
+    const table = preview.querySelector('table');
+    table.setAttribute('aria-rowcount', String(size + 1));
+    for (const tr of table.tBodies[0].rows) tr.setAttribute('aria-rowindex', String(offset + tr.sectionRowIndex + 2));
     if (data.sourceRows) {
       const label = preview.querySelector('th');
       label.classList.add('kb-origin');
@@ -208,7 +245,7 @@ export function createRecordReview(find, { edit, changed, review, canEdit, locat
   }
 
   jump.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing || !data) return;
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || !data) return;
     event.preventDefault();
     const row = Number(jump.value);
     if (!Number.isSafeInteger(row) || row < 1 || row > data.rows.length) {

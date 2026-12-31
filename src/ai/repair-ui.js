@@ -1,3 +1,4 @@
+import { shortcutLabel } from '../shortcut-labels.js';
 import { replicaSummary } from './docker-preview.js';
 import { problemActions, repairProblem, selectProblem } from './repair-problem.js';
 import { createDiffView } from './diff.js';
@@ -176,7 +177,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
   markIssue();
   locate.hidden = !issue;
   locate.addEventListener('click', () => { touched = true; revealIssue(true); });
-  let reviewed, job, proposal, local, modelProposal, objects = [], touched = false, stopping = false;
+  let reviewed, job, proposal, local, modelProposal, objects = [], touched = false, stopping = false, requesting = false;
   const alternative = find('[data-alternative]'), disagreement = find('.kb-disagreement');
   const repeat = find('[data-repeat-field]');
   const sources = find('.kb-sources');
@@ -187,9 +188,10 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     const changed = text() !== original && Boolean(text());
     repeat.disabled = Boolean(job) || !valid();
     reset.disabled = Boolean(job) || (!changed && draft.value === original);
-    draft.disabled = edit.disabled = suggest.disabled = alternative.disabled = undoFix.disabled = Boolean(job);
+    draft.disabled = edit.disabled = alternative.disabled = undoFix.disabled = Boolean(job);
+    suggest.disabled = Boolean(job) || requesting || !valid();
     for (const control of choices.values()) control.disabled = Boolean(job) || !valid();
-    run.disabled = stopping || (!job && (manual || !changed || !valid()));
+    run.disabled = stopping || requesting || (!job && (manual || !changed || !valid()));
     accept.disabled = Boolean(job) || !valid() || reviewed == null || reviewed !== text();
   }
   const comparison = createDiffView(dialog);
@@ -207,7 +209,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     find('[data-plain]').hidden = editing || comparison.render(original, text(), context.dialect);
   }
   if (docker) run.replaceChildren(icon('Container'), 'Docker 预演');
-  run.title = '在副本中验证当前草稿（Ctrl 或 ⌘ + Enter）';
+  run.title = shortcutLabel('在副本中验证当前草稿（⌘ Enter）');
   dialog.addEventListener('keydown', event => {
     if (!event.isComposing && !event.repeat && (event.ctrlKey || event.metaKey) && event.key === 'Enter') {
       event.preventDefault();
@@ -221,6 +223,9 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     report.hidden = true;
     report.replaceChildren();
     status(feedback, '');
+    describeDraft();
+  }
+  function describeDraft() {
     const showingLocal = local && (proposal === local || (local.group && proposal === local.group));
     repeat.hidden = !showingLocal || !local.group || draft.value !== proposal.sql;
     if (!repeat.hidden) {
@@ -240,7 +245,7 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
     reason.textContent = selected ? selected.reason : currentSql !== original
       ? '本地草稿已更改，请重新预演。' : choices.size
         ? '这些来源都有同名列。选择后可查看差异，再到副本验证结果。'
-        : '可以先在右侧修改，也可以请求模型建议。';
+        : '编辑修复草稿后，可在副本中验证。';
     sync();
   }
   function propose(value) {
@@ -283,33 +288,49 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
       choices.set(choice, control);
       sources.append(control);
     }
-    if (choices.size) changed();
     local = localRepair(original, failure.message, objects, context, from);
     if (!touched && local && document.activeElement !== draft) propose(local);
+    // Metadata can arrive after manual edits or even a completed rehearsal.
+    // Updating source choices must not invalidate a still-current report.
+    else if (choices.size) describeDraft();
   }).catch(() => {
-    if (valid()) status(feedback, '表结构暂时不可用，可继续编辑或仅发送脱敏语句', 'warning');
+    if (valid() && !job && !reviewed) status(feedback, '表结构暂时不可用，可继续编辑或仅发送脱敏语句', 'warning');
   });
   suggest.addEventListener('click', async () => {
+    if (requesting || job || !valid()) return;
+    const beforeRequest = draft.value;
     touched = true;
+    requesting = true;
+    sync();
+    let applied = false;
     try {
       const redacted = redactSql(original, failure.message, context, from);
-      suggest.disabled = true;
       await catalog;
       if (!valid()) return;
+      if (draft.value !== beforeRequest) {
+        status(feedback, '草稿已更改，本次请求已取消。', 'warning');
+        return;
+      }
       const result = await requestSuggestion({
-        ai, input: redacted.input, objects, identifiers: redacted.identifiers, current: valid,
+        ai, input: redacted.input, objects, identifiers: redacted.identifiers, current: () => valid() && draft.value === beforeRequest,
         privacy: `已替换 ${redacted.count} 处字面量或引号内容，已移除 ${redacted.comments} 条注释。只发送这一条语句、错误类别和勾选的表结构。请检查名称中是否含敏感信息。`,
       });
-      if (!valid() || !result) return;
+      if (!valid() || !result || draft.value !== beforeRequest) return;
       const { value, model } = result;
       if (!value.sql) throw Error(value.reason || '模型未给出确定的修复建议');
       const sql = redacted.restore(value.sql, result.payload.spelling);
       modelProposal = { sql, reason: `${model} · ${value.reason}` };
       propose(modelProposal);
-      run.focus();
+      applied = true;
     } catch (error) {
       status(feedback, message(error), 'error');
-    } finally { sync(); }
+      feedback.scrollIntoView({ block:'nearest' });
+    } finally {
+      requesting = false;
+      sync();
+      if (valid() && applied) (run.disabled ? edit : run).focus();
+      else if (valid() && !dialog.contains(document.activeElement)) suggest.focus({ preventScroll:true });
+    }
   });
   function showPreviewFailure(error) {
     const where = error?.statement?.number ? ` · 第 ${error.statement.number} 条` : '';
@@ -386,7 +407,8 @@ export function openRepair({ ai, original, failure, current, loadObjects, previe
       renderReport(report, result);
       report.scrollIntoView({ block: 'nearest' });
     } catch (error) {
-      if (valid() && sql === text()) showPreviewFailure(error);
+      if (stopping) status(feedback, '已停止预演，草稿已保留。');
+      else if (valid() && sql === text()) showPreviewFailure(error);
       else status(feedback, '原语句或连接已改变，请重新打开修复窗口。', 'warning');
       feedback.scrollIntoView({ block: 'nearest' });
     } finally {

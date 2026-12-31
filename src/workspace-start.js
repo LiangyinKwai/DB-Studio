@@ -1,4 +1,4 @@
-import { createElement, ChevronRight, FilePlus2, FolderOpen, Keyboard,
+import { createElement, ChevronRight, FilePlus2, FolderOpen, Folders, History, Keyboard, PanelsTopLeft,
   Search, Cable, Command, Save, Terminal, AlignLeft } from "lucide";
 import { version } from "../package.json";
 import { connectionEndpoint, driverName, defaultPort } from "./database-drivers.js";
@@ -7,12 +7,16 @@ const glyph = (icon, size = 16) => createElement(icon, {
   width: size, height: size, "aria-hidden": true, "stroke-width": 1.7,
 });
 
-export function createWorkspaceStart({ refs, driverIcon, openNewConnection, selectConnection }) {
+export function createWorkspaceStart({ refs, driverIcon, openNewConnection, selectConnection, openHistory }) {
   const { startActions, addQueryTab, queryTabs } = refs;
+  refs.navigationMode.parentElement.prepend(glyph(PanelsTopLeft, 16));
   refs.startSelectConnection.prepend(glyph(Cable));
   refs.startSelectConnection.addEventListener("click", selectConnection);
+  refs.startHistory.prepend(glyph(History));
+  refs.startHistory.addEventListener("click", openHistory);
   for (const [button, symbol, target] of [
     [refs.startOpenFile, FolderOpen, refs.importSql],
+    [refs.startManageGroups, Folders, refs.manageConnectionGroups],
     [refs.startFindObject, Search, refs.openObjectQuick],
     [refs.startCommands, Command, refs.openCommands],
     [refs.startShortcuts, Keyboard, refs.showShortcuts],
@@ -59,6 +63,8 @@ export function createWorkspaceStart({ refs, driverIcon, openNewConnection, sele
       queryIcon.style.display = redis ? "none" : "";
       consoleIcon.style.display = redis ? "" : "none";
       refs.startOpenFile.hidden = redis;
+      refs.startManageGroups.hidden = Boolean(profile) || refs.startSelectConnection.hidden;
+      refs.startHistory.hidden = !profile || refs.historySearch.disabled;
       refs.startFindObject.hidden = !connected;
       refs.startConnections.hidden = Boolean(profile);
       if (profile) {

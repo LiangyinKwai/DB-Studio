@@ -158,12 +158,6 @@ body .database-dialog .database-search input { height: 30px; padding: 0; border:
 .database-option .database-option-icon { flex: none; }
 .database-option > span:last-of-type, .database-option > small { overflow-wrap: anywhere; }
 #schemaPickerDatabaseName { color: var(--app-muted); overflow-wrap: anywhere; }
-body .connection-groups-dialog input { height: 32px; background: var(--input-bg); border-color: var(--control-border); }
-.connection-groups-dialog .connection-group-settings { max-height: min(180px, 18dvh); }
-.connection-groups-dialog .connection-group-members { max-height: min(260px, 27dvh); }
-.connection-groups-dialog .connection-group-member { padding-block: 7px; }
-.connection-groups-dialog .connection-group-members-heading { margin-top: 14px; padding-top: 12px; }
-.connection-groups-dialog [data-delete-group]:hover { color: var(--error); }
 body .shortcuts-dialog { width: min(640px, calc(100vw - 40px)); }
 .shortcut-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
 .shortcut-groups h3 { margin: 0 0 6px; color: var(--app-muted); font-size: 12px; font-weight: 500; }

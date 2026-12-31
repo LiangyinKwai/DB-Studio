@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, selectPostgresTarget } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -13,7 +13,7 @@ const evidence = resolve(root, 'output/playwright/ime');
 mkdirSync(evidence, { recursive: true });
 const server = createServer((req, res) => {
   const file = resolve(dist, (req.url || '/').split('?')[0].slice(1) || 'index.html');
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404); res.end(); return;
   }
   res.setHeader('content-type', { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream');
@@ -68,9 +68,9 @@ try {
     await commit();
     assert.equal(await text(), 'sel');
     assert.match(await page.locator('#cursorPosition').innerText(), /Col 4/);
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     assert.equal((await text()).trim(), '');
-    await page.keyboard.press('Meta+Shift+z');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
     assert.equal(await text(), 'sel');
     await page.keyboard.press('Escape');
     await page.keyboard.type('ect 1;');
@@ -129,17 +129,17 @@ try {
   });
   await check('selection replacement and cursor movement preserve surrounding SQL', async () => {
     await reset('SELECT old FROM orders;');
-    await page.keyboard.press('Meta+Home');
+    await page.keyboard.press('ControlOrMeta+Home');
     for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight');
     for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
     await preedit('use r'); await commit('use r');
     assert.equal(await text(), 'SELECT user FROM orders;');
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     assert.equal(await text(), 'SELECT old FROM orders;');
     await reset('SELECT '); await preedit();
     await page.keyboard.press('CapsLock');
     await cdp.send('Input.insertText', { text: 'se l' });
-    await page.keyboard.press('Meta+Home');
+    await page.keyboard.press('ControlOrMeta+Home');
     await page.waitForTimeout(100);
     assert.equal(await text(), 'SELECT sel');
     assert.match(await page.locator('#cursorPosition').innerText(), /Col 1(?:$| )/);
@@ -168,7 +168,7 @@ try {
     await page.keyboard.insertText("SELECT 'se l',  2; -- se l");
     assert.equal(await text(), "SELECT 'se l',  2; -- se l");
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Meta+Home');
+    await page.keyboard.press('ControlOrMeta+Home');
     await page.keyboard.press('Tab');
     assert.match(await text(), /^ +SELECT 'se l',  2; -- se l$/);
   });
@@ -315,9 +315,9 @@ try {
     await reset(); await preedit('ge t'); await commit('ge t');
     assert.equal(await text(), 'get');
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     assert.equal((await text()).trim(), '');
-    await page.keyboard.press('Meta+Shift+z');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
     assert.equal(await text(), 'get');
     await reset('GET '); await preedit('use r'); await commit('use r', 'Shift');
     assert.equal(await text(), 'GET user');

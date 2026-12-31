@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from './playwright-import.mjs';
 
@@ -29,7 +29,7 @@ const server = createServer((req, res) => {
   if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
   if (req.url === '/harness.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundled.outputFiles[0].text); return; }
   const file = resolve(root, decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\//u, ''));
-  if (!file.startsWith(`${root}/src/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(resolve(root, 'src') + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': extname(file) === '.css' ? 'text/css' : 'application/octet-stream' }); createReadStream(file).pipe(res);
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));

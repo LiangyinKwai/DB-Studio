@@ -1,4 +1,4 @@
-import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
+import { bindPaletteInput, paletteFeedback, selectPaletteOption } from './command-palette-input.js';
 
 const normalize = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase().trim();
 
@@ -39,6 +39,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
   title.id = `${prefix}-title`;
   const dismiss = node('button', 'column-navigator-close', 'Esc');
   dismiss.type = 'button';
+  dismiss.tabIndex = 0;
   dismiss.setAttribute('aria-label', '关闭列定位');
   heading.append(title, dismiss);
   const search = node('input', 'column-navigator-search');
@@ -69,6 +70,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
   document.body.append(dialog);
   const abort = new AbortController();
   const options = { signal: abort.signal };
+  const feedback = paletteFeedback(search, list, shortcuts, render);
   let grid = null;
   let columns = null;
   let rows = null;
@@ -106,9 +108,8 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     select(-1, false);
     empty.textContent = '结果已变化，请重新打开列定位';
     empty.hidden = false;
-    list.hidden = true;
+    feedback(false, false, false);
     count.textContent = '结果已变化';
-    search.setAttribute('aria-expanded', 'false');
     return false;
   }
 
@@ -125,7 +126,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     if (!isCurrent()) return;
     visible = filterColumnNavigationItems(items, search.value);
     list.replaceChildren();
-    list.hidden = false;
+    feedback(visible.length > 0);
     for (const [index, item] of visible.entries()) {
       const option = node('button', 'column-navigator-option');
       option.type = 'button';
@@ -170,7 +171,7 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     dialog.style.top = `${Math.max(12, Math.min(window.innerHeight - height - 12, top))}px`;
   }
 
-  function open(trigger = null) {
+  function open(trigger = null, returnTo = trigger || document.activeElement) {
     if (dialog.open) { search.focus(); return true; }
     const candidate = getGrid();
     const next = candidate?.getColumnNavigationItems?.(getColumnMetadata()) || [];
@@ -180,11 +181,10 @@ export function createColumnNavigator({ getGrid, getColumnMetadata = () => [], o
     rows = grid.rows;
     items = next;
     anchor = trigger;
-    previousFocus = document.activeElement;
+    previousFocus = returnTo;
     search.value = '';
     render();
     dialog.showModal();
-    search.setAttribute('aria-expanded', 'true');
     position();
     search.focus({ preventScroll: true });
     // Scrolling a closed dialog is ignored by some engines.

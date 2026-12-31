@@ -23,6 +23,8 @@
     <link rel="stylesheet" href="src/selection.css" />
     <link rel="stylesheet" href="src/ai.css" />
     <link rel="stylesheet" href="src/dialogs.css" />
+    <link rel="stylesheet" href="src/connection-groups.css" />
+    <link rel="stylesheet" href="src/navigation.css" />
   </head>
   <body class="no-instance no-profiles no-history empty-workspace-mode">
     <div class="app-shell" id="appShell">
@@ -39,6 +41,13 @@
         </button>
         <div class="header-actions">
           <button class="quiet-btn draft-save-retry" id="retryDraftSave" type="button" title="SQL 草稿未保存至本机，点击重试；关闭应用前请先保存 SQL 文件备份" hidden>草稿未保存 · 重试</button>
+          <div class="navigation-choice">
+            <select id="navigationMode" title="侧栏布局" aria-label="侧栏布局">
+              <option value="auto">自动布局</option>
+              <option value="columns">左右并排</option>
+              <option value="stack">上下排列</option>
+            </select>
+          </div>
           <button type="button" id="aiSettings" class="quiet-btn" aria-label="AI 模型设置" aria-haspopup="dialog" title="AI 模型设置"></button>
           <div class="theme-picker" id="themePicker">
             <button class="theme-button" id="themeButton" type="button" aria-expanded="false" aria-controls="themeMenu" title="选择界面主题">
@@ -80,6 +89,7 @@
               <label class="sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="connectionSearch" type="search" placeholder="查找连接" aria-label="查找连接" autocomplete="off" /></label>
               <div class="connection-list scroll-area" id="connectionList"></div>
             </section>
+            <div class="splitter horizontal" id="stackSplitter" role="separator" tabindex="0" hidden aria-label="调整连接和对象列表高度" aria-controls="connectionSection objectsPane" aria-orientation="horizontal"><span class="history-resize-grip" aria-hidden="true"></span></div>
             <div class="splitter horizontal" id="historySplitter" role="separator" tabindex="0" aria-label="调整连接与最近查询的高度" aria-orientation="horizontal" aria-controls="connectionSection historyPane"><span class="history-resize-grip" aria-hidden="true"></span></div>
             <section class="sidebar-section" id="historyPane" aria-labelledby="toggleHistory">
               <div class="pane-heading history-heading">
@@ -277,8 +287,10 @@
                       </div>
                       <div id="startActions" class="start-actions">
                         <button type="button" id="startSelectConnection" hidden>选择连接</button>
+                        <button type="button" id="startManageGroups" hidden>整理连接分组</button>
                         <button type="button" id="startOpenFile">打开 SQL 文件<kbd>⌘ O</kbd></button>
                         <button type="button" id="startFindObject" hidden>快速打开对象<kbd>⌘ K</kbd></button>
+                        <button type="button" id="startHistory" hidden>最近查询</button>
                         <button type="button" id="startCommands">快速操作<kbd>⌘ P</kbd></button>
                         <button type="button" id="startShortcuts">键盘快捷键<kbd>?</kbd></button>
                       </div>
@@ -397,6 +409,9 @@
               </div>
             </div>
           </div>
+          <label class="connection-folder-field" id="connectionGroupField" hidden>所属分组
+            <select id="connectionGroup" aria-label="所属分组"></select>
+          </label>
           <div id="sqliteFileField" hidden>
             <label for="sqliteFile">SQLite 数据库文件</label>
             <div class="sqlite-file-row">

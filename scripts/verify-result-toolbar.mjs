@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, revealObject, setTabReadOnly } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -18,7 +18,7 @@ let failDetails = false;
 let structureRevision = 0;
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' });
   createReadStream(file).pipe(res);
 });
@@ -102,6 +102,16 @@ try {
   failPage = false;
   await page.locator('#refreshTableData').click();
   await page.waitForFunction(() => !document.querySelector('#resultMeta').classList.contains('error'));
+  const funnel = page.locator('#resultGrid [data-filter-column="1"]');
+  await funnel.click();
+  const filterInput = page.getByLabel('筛选值', { exact: true });
+  await filterInput.fill('草稿');
+  await filterInput.evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, isComposing: true,
+  })));
+  assert.equal(await filterInput.inputValue(), '草稿', 'cancelling IME must not close the filter');
+  await filterInput.press('Escape');
+  assert.ok(await funnel.evaluate(element => document.activeElement === element));
   await page.locator('#resultFilter').fill('value-12');
   await page.waitForFunction(() => document.querySelector('#resultCount').textContent === '11/500');
   const firstMatch = page.locator('#resultGrid .db-grid-cell[data-position="0"][data-column-index="1"]');

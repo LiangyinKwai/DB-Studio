@@ -209,7 +209,7 @@ try {
   assert.ok(await page.locator('#runQuery').isDisabled());
   const executions = fixture.callsFor('execute_query').length;
   await editor.fill('SELECT 3');
-  await editor.press('Meta+Enter');
+  await editor.press('ControlOrMeta+Enter');
   await page.locator('#querySchemaMenu').waitFor({ state: 'visible' });
   assert.equal(fixture.callsFor('execute_query').length, executions);
   assert.deepEqual(await options.evaluateAll(rows => rows.map(row => row.dataset.value)), ['analytics', 'test']);
@@ -255,7 +255,7 @@ try {
   assert.match(await page.locator('#editorHint').innerText(), /未选择数据库/);
   assert.ok(await page.locator('#runQuery').isDisabled());
   await editor.fill('SELECT 4');
-  await editor.press('Meta+Enter');
+  await editor.press('ControlOrMeta+Enter');
   await page.locator('#querySchemaMenu').waitFor({ state: 'visible' });
   assert.equal(requests('conn-dev', 'get_query_context').length, contextsBefore);
   assert.deepEqual(await options.evaluateAll(rows => rows.map(row => row.dataset.value)), ['app_reporting', 'postgres']);

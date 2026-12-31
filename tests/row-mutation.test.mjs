@@ -177,6 +177,44 @@ test("real row edit retains actual boolean semantics when its boolean field chan
   assert.ok(f.calls[0].args.request.sql.includes("SET `active` = false"));
 });
 
+test('row edits preserve untouched multiline columns and the original newline convention', async () => {
+  for (const driver of ['postgres', 'mysql']) {
+    const note = '\r\nA\r\nB\r\n';
+    const row = ['1', note, '{}', true];
+    const untouched = fixture('edit', { driver, row, values: { code: '\nA\nB\n', active: 'false' } });
+    untouched.tab.browse.columns[1].dataType = 'text';
+    await untouched.submit();
+    assert.doesNotMatch(untouched.calls[0].args.request.sql, /code/);
+    assert.equal(untouched.tab.result.rows[0][1], note);
+    const edited = fixture('edit', { driver, row, values: { code: '\nA\nB edited\n' } });
+    edited.tab.browse.columns[1].dataType = 'text';
+    await edited.submit();
+    assert.equal(edited.tab.result.rows[0][1], '\r\nA\r\nB edited\r\n');
+    assert.ok(edited.calls[0].args.request.sql.includes(sqlValueLiteral('\r\nA\r\nB edited\r\n', driver)));
+  }
+});
+
+test('row input distinguishes default, whitespace, literal NULL, empty text and SQL NULL', () => {
+  const read = (value, mode, original, type = 'text') => readRowInput({ value, dataset: { mutationValue: mode } }, type, 'postgres', original).value;
+  assert.equal(read(''), undefined);
+  assert.equal(read('  \t'), '  \t');
+  assert.equal(read('  ', '', undefined, 'integer'), undefined);
+  assert.equal(read('NULL', '', null), 'NULL');
+  assert.equal(read('NULL', 'null', null), undefined);
+  assert.equal(read('NULL', 'null', ''), null);
+  assert.equal(read('', 'empty', null), '');
+  assert.equal(read('', 'empty', ''), undefined);
+});
+
+test('invalid JSON row edits keep the dialog open and identify the offending field', async () => {
+  const f = fixture('edit', { driver: 'postgres', values: { payload: '{incomplete' } });
+  f.tab.browse.columns[2].dataType = 'jsonb';
+  await f.submit();
+  assert.equal(f.confirmations.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.refs.mutationFeedback.textContent, /payload.*JSON/);
+});
+
 test("opening and submitting an unchanged row performs no write", async () => {
   const f = fixture("edit");
   await f.submit();

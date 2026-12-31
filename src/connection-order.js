@@ -153,13 +153,14 @@ export function initConnectionReorder(root, onMove) {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const button = event.target.closest?.('[data-connection-id]');
     if (!button) return;
-    const cards = visibleCards();
+    // A keyboard reorder must not silently change the environment.
+    const cards = visibleCards(button.closest(groupSelector) || root);
     const index = cards.findIndex(card => card.dataset.connectionCard === button.dataset.connectionId);
     const target = cards[index + (event.key === 'ArrowUp' ? -1 : 1)];
     event.preventDefault(); event.stopPropagation();
     if (!target) return;
     const id = button.dataset.connectionId;
     onMove(id, { connectionId: target.dataset.connectionCard, placement: event.key === 'ArrowUp' ? 'before' : 'after' });
-    [...root.querySelectorAll('[data-connection-id]')].find(button => button.dataset.connectionId === id)?.focus({ preventScroll: true });
+    [...root.querySelectorAll('[data-connection-id]')].find(button => button.dataset.connectionId === id)?.focus();
   });
 }

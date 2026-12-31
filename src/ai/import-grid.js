@@ -1,5 +1,5 @@
 import { createSelectCatalog } from '../app-select.js';
-import { button, element, icon, message, status } from './dialog.js';
+import { button, element, icon, message, reviewPager, status } from './dialog.js';
 import { localMappings, mappingInput, mappingRisk, profileColumn, profileColumns, reviewMappings, typeLabel } from './import.js';
 import { requestSuggestion } from './request.js';
 
@@ -11,7 +11,7 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
   let mapping = [], origin = '', page = 0, revision = 0;
   const pageSize = 32;
   host.innerHTML = `<div class="kb-row kb-map-toolbar">
-    <strong>字段映射</strong><small data-count></small><span class="kb-spacer"></span>
+    <strong>字段映射</strong><small data-count role="status"></small><span class="kb-spacer"></span>
     <input data-search type="search" placeholder="筛选文件列…" aria-label="筛选文件列" hidden>
     <button type="button" class="kb-link" data-undo hidden>撤销建议</button>
     <button type="button" class="secondary-btn" data-local>本地建议</button>
@@ -28,11 +28,14 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
     <div class="kb-map-line kb-map-head"><span>文件列</span><span>本地样例</span><span></span><span>目标字段</span><span>映射依据</span></div>
     <div data-lines></div>
   </div>
-  <div class="kb-row kb-pages" hidden></div>`;
+  <div class="kb-row kb-pages kb-field-pages" hidden></div>`;
   const find = selector => host.querySelector(selector);
   const local = find('[data-local]'), suggest = find('[data-suggest]'), undo = find('[data-undo]');
   const offers = find('.kb-offers'), bulk = find('[data-bulk]'), info = find('[data-info]');
-  const lines = find('[data-lines]'), pager = find('.kb-pages'), search = find('[data-search]');
+  const lines = find('[data-lines]'), search = find('[data-search]');
+  const pager = reviewPager(find('.kb-pages'), {
+    previous: '上一页映射', jump: '跳至字段映射页', next: '下一页映射',
+  }, value => { page = value - 1; drawPage(); });
   suggest.prepend(icon('ArrowRightLeft')); undo.prepend(icon('Undo2'));
   suggest.hidden = !ai;
   local.hidden = !smart;
@@ -83,14 +86,7 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
     page = Math.max(0, Math.min(page, pages - 1));
     lines.replaceChildren(...filtered.slice(page * pageSize, (page + 1) * pageSize).map(buildRow));
     if (!filtered.length) lines.append(element('p', '没有匹配的文件列', 'kb-no-fields'));
-    pager.hidden = pages <= 1;
-    if (pages > 1) {
-      const prev = button('上一页', null, () => { page--; drawPage(); });
-      const next = button('下一页', null, () => { page++; drawPage(); });
-      prev.disabled = page === 0;
-      next.disabled = page === pages - 1;
-      pager.replaceChildren(prev, element('small', `${page + 1} / ${pages}`), next);
-    }
+    pager(page + 1, Math.max(1, pages));
     find('.data-import-mapping').scrollTop = 0;
     update(false);
   }
@@ -109,6 +105,13 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
       .replace(/^double precision\b/i, 'float8');
     const cell = line.querySelector('.kb-review');
     cell.replaceChildren();
+    // A decision replaces its controls. Leave focus in this row without
+    // arming another approval under a held Enter key.
+    const decide = action => event => {
+      const restore = event.detail === 0 || document.activeElement === event.currentTarget;
+      action();
+      if (restore) (line.querySelector('.app-select-trigger') || select).focus({ preventScroll:true });
+    };
     const acceptedItem = accepted.get(id);
     const risk = smart && target ? mappingRisk(profiles[id], target) : '';
     line.dataset.state = risk || offer?.risk ? 'risk' : offer ? 'pending' : target ? 'matched' : 'skip';
@@ -120,10 +123,10 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
       const why = element('small', offer.risk || offer.reason);
       why.title = offer.reason;
       text.append(title, why);
-      const accept = button(offer.risk ? '单独采纳' : '采纳', null, () => take([offer]));
+      const accept = button(offer.risk ? '单独采纳' : '采纳', null, decide(() => take([offer])));
       accept.dataset.take = String(id);
       accept.setAttribute('aria-label', `采纳 ${profiles[id].name} 到 ${offer.name}`);
-      const ignore = button('', 'X', () => { offered.delete(id); update(false); });
+      const ignore = button('', 'X', decide(() => { offered.delete(id); update(false); }));
       ignore.title = '忽略此建议'; ignore.setAttribute('aria-label', `忽略 ${profiles[id].name} 的建议`);
       cell.append(text, accept, ignore);
       return;
@@ -137,8 +140,9 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
     if (risk || target) cell.append(icon(risk ? 'CircleAlert' : 'CircleCheck', 14));
     cell.append(detail);
     if (acceptedItem) {
-      const revert = button('撤销', null, () => undoItems([id]));
+      const revert = button('撤销', null, decide(() => undoItems([id])));
       revert.dataset.revert = String(id);
+      revert.setAttribute('aria-label', `撤销 ${profiles[id].name} 到 ${acceptedItem.name} 的映射`);
       cell.append(revert);
     }
   }
@@ -167,7 +171,7 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
     if (!commit) pendingChanged(offered.size);
   }
   let lastLocated = -1;
-  function locateNext() {
+  function locateNext(focusAction = true) {
     if (!offered.size) return;
     const ids = [...offered.keys()].sort((a, b) => a - b);
     const id = ids.find(index => index > lastLocated) ?? ids[0];
@@ -175,11 +179,11 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
     search.value = '';
     page = Math.floor(id / pageSize);
     drawPage();
-    const take = lines.querySelector(`[data-take="${id}"]`);
-    take?.focus({ preventScroll: true });
-    take?.closest('[data-row]').scrollIntoView({ block: 'center' });
+    const line = lines.querySelector(`[data-row="${id}"]`);
+    line?.querySelector(focusAction ? '[data-take]' : '.kb-preview-field').focus({ preventScroll: true });
+    line?.scrollIntoView({ block: 'center' });
   }
-  find('[data-locate]').addEventListener('click', locateNext);
+  find('[data-locate]').addEventListener('click', () => locateNext());
   function take(items) {
     const occupied = new Set(mapping);
     for (const item of items) {
@@ -217,12 +221,24 @@ export function createMappingEditor({ host, data, driver, fields, smart, ai, cur
       lastLocated = -1;
       page = Math.floor(proposed[0].source / pageSize);
       drawPage();
-      lines.querySelector('[data-take]')?.scrollIntoView({ block: 'nearest' });
-    } catch (error) { status(info, message(error), 'error'); }
+      const first = lines.querySelector('[data-take]');
+      first?.focus({ preventScroll:true });
+      first?.closest('[data-row]').scrollIntoView({ block: 'nearest' });
+    } catch (error) {
+      if (valid()) status(info, message(error), 'error');
+    }
   }
-  bulk.addEventListener('click', () => take([...offered.values()].filter(item => !item.risk)));
-  find('[data-skip]').addEventListener('click', () => { offered.clear(); update(false); });
-  undo.addEventListener('click', () => undoItems([...accepted.keys()]));
+  function finishReview() {
+    if (offered.size) return locateNext(false);
+    const control = [undo, local, suggest].find(item => !item.hidden && !item.disabled);
+    (control || lines.querySelector('.app-select-trigger') || search).focus({ preventScroll:true });
+  }
+  bulk.addEventListener('click', () => {
+    take([...offered.values()].filter(item => !item.risk));
+    finishReview();
+  });
+  find('[data-skip]').addEventListener('click', () => { offered.clear(); update(false); finishReview(); });
+  undo.addEventListener('click', () => { undoItems([...accepted.keys()]); finishReview(); });
   suggest.addEventListener('click', () => void getSuggestions(true));
   local.addEventListener('click', () => void getSuggestions(false));
   search.addEventListener('input', () => { page = 0; drawPage(); });

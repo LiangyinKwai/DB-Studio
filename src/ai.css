@@ -151,6 +151,9 @@ body .ai-consent .kb-payload pre.selectable-text { max-height: min(205px, 23dvh)
 .kb-field-item + .kb-field-item { border-top: 1px solid var(--hairline); }
 body .kb-dialog .kb-field-item input[type=text] { height: 28px; border-color: var(--hairline); padding: 0 6px; font-size: 12px; }
 .kb-field-item small { font-size: 11px; }
+.kb-field-item:focus-within, .kb-table-option:focus-within { background: var(--selected-bg); }
+.kb-table-option:focus-within { border-radius: 4px; }
+.kb-field-list, .kb-table-list { scroll-padding-block: 5px; }
 .kb-table-option { gap: 2px; padding-right: 5px; }
 .kb-table-option button.kb-link { flex: none; gap: 3px; padding-inline: 5px; font-variant-numeric: tabular-nums; }
 body .kb-dialog.kb-schema-columns { width: min(590px, calc(100vw - 46px)); }
@@ -368,7 +371,10 @@ body .kb-dialog .kb-map-toolbar input[type=search] { width: 170px; height: 30px;
 body .kb-dialog :is(.kb-map-toolbar,.kb-offers) .secondary-btn { height: 30px; padding-inline: 10px; }
 body .kb-dialog .secondary-btn:is(.kb-recommended,.kb-suggest) { border-color: var(--app-border); background: var(--app-surface); color: var(--app-text); }
 body .kb-dialog .secondary-btn:is(.kb-recommended,.kb-suggest):enabled:hover, body .kb-dialog .kb-patch-tools button:enabled:hover { background: var(--selected-bg); border-color: var(--accent-line); }
-.kb-offers { border-radius: 5px; padding: 6px 10px; background: var(--selected-bg); color: var(--accent-muted); font-size: 12px; }
+.kb-offers {
+  padding: 0 0 0 9px; border-left: 2px solid var(--accent); color: var(--app-text);
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
 .kb-offers span { overflow-wrap: anywhere; }
 .data-import-mapping { max-height: clamp(190px, 30dvh, 358px); border: 1px solid var(--app-border); border-radius: 5px; overflow: auto; }
 .kb-map-line {
@@ -399,11 +405,29 @@ body .kb-map-line button.kb-preview-field {
 .kb-dialog .kb-risk { color: var(--warning); background: var(--warning-bg); padding: 10px 12px; border-radius: 5px; }
 .kb-risk ul { margin: 0 0 7px; padding-left: 18px; font-size: 12px; line-height: 1.65; max-height: 98px; overflow: auto; overflow-wrap: anywhere; }
 body .kb-dialog .kb-risk label { color: inherit; }
-.kb-map-line { scroll-margin-top: 40px; }
+.data-import-mapping { scroll-padding-block: 34px 4px; }
+.kb-map-line { scroll-margin-block: 3px; }
+.kb-map-line[data-state=risk]:focus-within { box-shadow: inset 2px 0 var(--warning); }
+.kb-map-line .kb-map-field .app-select-trigger { font-family: var(--kb-mono); font-size: 12px; }
 body .kb-dialog [data-take]:focus-visible { outline: 2px solid var(--accent-muted); outline-offset: 1px; }
 .kb-no-fields { margin: 15px; text-align: center; color: var(--app-muted); }
-body .kb-pages { justify-content: flex-end; }
+body .kb-dialog .kb-pages { justify-content: flex-end; font-variant-numeric: tabular-nums; }
 .data-import-preview { margin-top: -6px; font-variant-numeric: tabular-nums; }
+@media (max-width: 860px) {
+  .kb-source-panel { grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); gap: 8px; }
+  .kb-source-panel .data-import-options { grid-column: 1 / -1; flex-wrap: wrap; }
+  .kb-source-panel .data-import-options:not(:has(> label:not([hidden]))) { display: none; }
+  .kb-map-toolbar, .kb-offers, .kb-revisions, .data-import-dialog .kb-footer { flex-wrap: wrap; }
+  .kb-map-line {
+    grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1.5fr);
+    gap: 4px 10px; padding: 8px 10px;
+  }
+  .kb-map-line > .kb-icon { grid-area: 1 / 2; }
+  .kb-map-line > .kb-map-field { grid-area: 1 / 3; }
+  .kb-map-line > .kb-sample { grid-area: 2 / 1 / 3 / 3; }
+  .kb-map-line > .kb-review { grid-area: 2 / 3; }
+  .kb-map-head :is(:nth-child(2), :nth-child(5)) { display: none; }
+}
 .kb-issues { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; color: var(--error); }
 .kb-issue-toolbar { flex-wrap: wrap; }
 body .kb-dialog .kb-issue-toolbar [data-separate] { min-height: 28px; font-size: 12px; }
@@ -428,7 +452,9 @@ body .kb-dialog .kb-issue-toolbar .app-select-trigger { width: min(250px, 32%); 
 .kb-issues .kb-grid th, .data-import-preview th { z-index: 1; }
 body .kb-dialog .kb-pager { gap: 1px; border: 1px solid var(--hairline); border-radius: 5px; }
 body .kb-dialog .kb-pager .kb-link { min-width: 27px; padding: 2px 4px; }
-body .kb-dialog .kb-pager .kb-link:disabled { opacity: .48; color: var(--app-muted); }
+body .kb-dialog :is(.kb-pager,.kb-field-pages) .kb-link[aria-disabled=true] {
+  opacity: .48; color: var(--app-muted); background: transparent; cursor: default;
+}
 body .kb-dialog .kb-preview-toolbar input[data-row-jump] { height: 27px; width: 106px; font-size: 12px; padding-inline: 8px; }
 .kb-preview-toolbar { flex-wrap: wrap; }
 body .kb-dialog .kb-preview-toolbar :is([data-edit-cell],[data-locate-field]):disabled { color: var(--app-muted); }
@@ -441,6 +467,10 @@ body .kb-dialog .kb-preview-toolbar :is([data-edit-cell],[data-locate-field]):di
 .data-import-preview th.kb-current-heading {
   box-shadow: inset 0 -2px var(--accent-muted); color: var(--accent-muted); background: var(--app-panel);
 }
+.data-import-preview tr:has(.kb-current-cell) td:first-child {
+  box-shadow: inset 2px 0 var(--accent-muted), inset -1px 0 var(--hairline);
+}
+.data-import-preview tr:has(.kb-current-cell) .kb-num { color: var(--accent-muted); font-weight: 600; }
 .data-import-preview td:not(:first-child) { cursor: text; }
 .data-import-preview td:empty::after { content: "空字符串"; font-size: 11px; color: var(--app-muted); }
 .data-import-preview td:not(:first-child):hover { background: var(--hover-bg); }
@@ -594,7 +624,8 @@ body .kb-dialog.kb-corrections { width: min(920px, calc(100vw - 48px)); }
 .kb-edit-value [data-mode-help] { margin-top: -6px; }
 .kb-edit-value .kb-note:last-child { padding-top: 12px; border-top: 1px solid var(--hairline); }
 .kb-preview-toolbar [data-range] { font-variant-numeric: tabular-nums; }
-.kb-dialog .data-import-preview td, .kb-issues .kb-grid button { scroll-margin-block: 35px 5px; }
+.kb-dialog .data-import-preview td { scroll-margin-block: 2px; }
+.kb-issues .kb-grid button { scroll-margin-block: 35px 5px; }
 .kb-dialog .data-import-preview .kb-selected-record td { background: var(--selected-bg); }
 .kb-dialog .data-import-preview .kb-selected-record .kb-num { font-weight: 650; color: var(--accent-muted); }
 .kb-dialog .data-import-preview .kb-selected-record .kb-conflict-cell {

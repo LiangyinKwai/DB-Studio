@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { chromium, revealObject, selectPostgresTarget, setTabReadOnly } from './playwright-import.mjs';
@@ -38,7 +38,7 @@ const invoke = async (command, args) => {
 };
 const server = createServer((req, res) => {
   const file = resolve(dist, (req.url || '/').slice(1) || 'index.html');
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': ({ '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' })[extname(file)] || 'application/octet-stream' });
   createReadStream(file).pipe(res);
 });
@@ -59,7 +59,7 @@ const filter = async (column, operator, value = '') => {
   await popup.getByRole('button', { name: '应用筛选', exact: true }).click();
 };
 const ids = () => page.locator('.db-grid-body [data-column-index="0"]').allTextContents();
-const typeSql = async (sql) => { await page.locator('#sqlEditor .cm-content').click(); await page.keyboard.press('Meta+A'); await page.keyboard.insertText(sql); };
+const typeSql = async (sql) => { await page.locator('#sqlEditor .cm-content').click(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.insertText(sql); };
 const confirm = () => page.locator('#confirmActionAccept').click();
 const contrast = async (selectors) => {
   for (const selector of selectors) {

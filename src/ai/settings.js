@@ -30,7 +30,7 @@ export function keyAction(settings, config, key, clear, persist) {
 
 export function openAiSettings(ai) {
   const { dialog, find, show, lock } = modal({
-    className: 'ai-settings', title: 'AI 模型设置', subtitle: '智能导入与 SQL 修复共用此模型', symbol: 'Settings2',
+    className: 'ai-settings', title: 'AI 模型设置', subtitle: '字段映射与 SQL 修复共用此模型', symbol: 'Settings2',
     body: `<form autocomplete="off" class="ai-settings-form">
       <fieldset disabled>
         <label class="ai-enable"><span><strong>启用 AI 建议</strong><small>每次请求都先核对发送内容</small></span>
@@ -81,12 +81,18 @@ export function openAiSettings(ai) {
   const test = find('[data-test]'), save = find('[data-save]'), clear = find('[data-clear]');
   let settings, result = null, pending = null, remove = false, custom = '';
   const installed = find('[data-installed]'), refresh = find('[data-refresh]'), choose = find('[data-choose-model]');
-  let keyEndpoint = '', stopping = false;
+  let keyEndpoint = '', stopping = false, modelLoad = null;
   const draftModels = new Map();
   const trimmed = () => endpoint.value.trim().replace(/\/+$/, '');
   function showInfo() {
     const addr = trimmed(), target = modelTarget(addr);
-    const discarded = Boolean(key.value && keyEndpoint && keyEndpoint !== addr);
+    if (modelLoad && !target.docker) {
+      // A slow local discovery must not block testing a different service,
+      // or unlock its settings when the old response eventually arrives.
+      modelLoad = null;
+      refresh.disabled = save.disabled = test.disabled = false;
+    }
+    const discarded = Boolean(key.value && keyEndpoint !== addr);
     if (discarded) key.value = '';
     keyEndpoint = addr;
     const preset = Object.keys(presets).find(id => presets[id] === addr) || 'custom';
@@ -147,20 +153,26 @@ export function openAiSettings(ai) {
   });
   async function readDocker() {
     if (refresh.disabled || pending) return;
+    const request = modelLoad = Symbol();
     refresh.disabled = save.disabled = test.disabled = true;
     status(feedback, '正在读取本机模型…', 'pending');
     const before = model.value;
     try {
       const names = await ai({ kind: 'dockerModels' });
-      if (!dialog.open || trimmed() !== presets.docker) return;
+      if (!dialog.open || modelLoad !== request) return;
       installed.replaceChildren(new Option('选择已安装的模型', ''), ...names.map(name => new Option(name, name)));
       installed.hidden = !names.length;
       if (names.length === 1 && model.value === before && !before) model.value = names[0];
       showInfo();
       if (!names.length) status(feedback, '未找到模型，请先在 Docker Desktop 下载模型后刷新。', 'warning');
     } catch (error) {
-      if (trimmed() === presets.docker) status(feedback, message(error), 'error');
-    } finally { refresh.disabled = test.disabled = save.disabled = false; }
+      if (dialog.open && modelLoad === request) status(feedback, message(error), 'error');
+    } finally {
+      if (modelLoad === request) {
+        modelLoad = null;
+        refresh.disabled = test.disabled = save.disabled = false;
+      }
+    }
   }
   installed.addEventListener('change', () => { model.value = installed.value; showInfo(); });
   refresh.addEventListener('click', readDocker);

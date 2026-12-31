@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "./playwright-import.mjs";
 import { createWorkspaceFixture } from "./fixtures/workspace-fixture.mjs";
@@ -22,7 +22,7 @@ fixture.schemas.push({ name: "empty_schema" });
 const server = createServer((req, res) => {
   const relative = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\//, "") || "index.html";
   const file = resolve(dist, relative);
-  if (!file.startsWith(`${dist}/`) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404); res.end(); return;
   }
   res.writeHead(200, { "content-type": { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png" }[extname(file)] || "application/octet-stream" });
@@ -63,7 +63,7 @@ try {
   // A whitespace selection must not silently execute the whole script.
   await editor.fill("  SELECT 1;");
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Meta+Home");
+  await page.keyboard.press("ControlOrMeta+Home");
   await page.keyboard.press("Shift+ArrowRight");
   const beforeWhitespace = fixture.callsFor("execute_query").length;
   await page.locator("#runQuery").click();
@@ -71,7 +71,7 @@ try {
   expect(fixture.callsFor("execute_query").length === beforeWhitespace, "empty selection executed a query");
   await editor.fill("select 1; select 2;");
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Meta+Home");
+  await page.keyboard.press("ControlOrMeta+Home");
   for (let i = 0; i < "select 1;".length; i++) await page.keyboard.press("Shift+ArrowRight");
   await page.locator("#formatQuery").click();
   await page.locator("#formatQuery[aria-busy=false]").waitFor();
@@ -81,7 +81,7 @@ try {
   const sent = fixture.callsFor("execute_query").at(-1)?.args?.request?.sql;
   expect(/^SELECT\s+1;?$/.test(sent), "Run Selected included a second statement");
   await suggest("PA");
-  await page.keyboard.press("Meta+A");
+  await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.press("Backspace");
   await page.locator(".cm-tooltip-autocomplete").waitFor({ state: "hidden" });
   await page.keyboard.press("Control+Space");
@@ -102,7 +102,7 @@ try {
 
     await editor.fill("SELECT status, status, status_code FROM orders;");
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Meta+Home");
+    await page.keyboard.press("ControlOrMeta+Home");
     for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowRight");
     for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight");
     await page.locator(".cm-selectionMatch").waitFor();
@@ -113,7 +113,7 @@ try {
 
     await editor.fill("SELECT status, 'ACTIVE', 123\nFROM orders\nWHERE status = 'ACTIVE'; -- 订单状态");
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Meta+A");
+    await page.keyboard.press("ControlOrMeta+A");
     await page.locator(".cm-selectionBackground").first().waitFor();
     expect((await page.locator("#cursorPosition").innerText()).includes("/ 3 行"), "multiline selection count missing");
     const contrast = await page.evaluate(() => {
@@ -143,7 +143,7 @@ try {
     await editor.focus();
     await editor.fill('SELECT *\nFROM "upsell"."shop_accounts"\nLIMIT 501 OFFSET 0;');
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Meta+A");
+    await page.keyboard.press("ControlOrMeta+A");
     await page.screenshot({ path: resolve(evidence, `${theme}-table-query-selection.png`) });
     await page.keyboard.press("ArrowRight");
     expect(await page.locator("#runLabel").innerText() === "执行", "execution scope label did not reset");
@@ -154,7 +154,7 @@ try {
   expect((await editor.innerText()).endsWith('o."Order Status"'), "Enter inserted invalid quoted identifier");
   await editor.fill("SELECT 1;");
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Meta+Home");
+  await page.keyboard.press("ControlOrMeta+Home");
   await page.keyboard.press("Tab");
   expect(/^\s+SELECT/.test(await editor.innerText()), "Tab no longer indents with menu closed");
 

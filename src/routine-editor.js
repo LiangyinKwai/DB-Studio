@@ -1,3 +1,5 @@
+import { shortcutLabel } from './shortcut-labels.js';
+import { editorSearchPhrases } from './keyboard-shortcuts.js';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
@@ -55,7 +57,7 @@ export function openRoutineEditor({ kind, driver, targetLabel, definition, plan,
     <div class="dialog-actions">
       <span class="routine-editor-meta"></span>
       <button type="button" class="secondary-btn" data-routine-cancel>取消</button>
-      <button type="button" class="primary-btn" data-routine-save disabled><span>下一步</span><kbd aria-hidden="true">⌘ S</kbd></button>
+      <button type="button" class="primary-btn" data-routine-save disabled><span>下一步</span><kbd aria-hidden="true">${shortcutLabel("⌘ S")}</kbd></button>
     </div>`;
   dialog.querySelector('h2').textContent = `编辑${label}`;
   dialog.querySelector('.routine-editor-target').textContent = targetLabel;
@@ -135,7 +137,7 @@ export function openRoutineEditor({ kind, driver, targetLabel, definition, plan,
         lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), sqlIme, drawSelection(),
         bracketMatching(), closeBrackets(), highlightActiveLine(), highlightSelectionMatches({ minSelectionLength: 2, wholeWords: true }),
         search({ top: true }),
-        EditorState.phrases.of({ Find: '查找', next: '下一处', previous: '上一处', all: '全选匹配', 'match case': '区分大小写', regexp: '正则', 'by word': '整词', close: '关闭查找', replace: '替换', 'replace all': '全部替换', Replace: '替换' }),
+        EditorState.phrases.of(editorSearchPhrases),
         sql({ dialect: driver === 'mysql' ? MySQL : PostgreSQL }), syntaxHighlighting(colors), theme,
         lock.of([]),
         keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { void apply(); return true; } },

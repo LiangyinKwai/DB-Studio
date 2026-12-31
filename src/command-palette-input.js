@@ -1,3 +1,29 @@
+import { shortcutLabel } from './shortcut-labels.js';
+
+// The footer should only advertise actions that currently work. With no
+// matches, offer a way back to the list without dismissing the dialog.
+export function paletteFeedback(input, list, hints, render) {
+  for (const key of hints.querySelectorAll('kbd')) key.textContent = shortcutLabel(key.textContent);
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.tabIndex = 0;
+  reset.className = 'palette-reset';
+  reset.textContent = '清空搜索';
+  reset.hidden = true;
+  hints.after(reset);
+  reset.addEventListener('click', () => {
+    input.value = '';
+    render();
+    input.focus({ preventScroll: true });
+  });
+  return (hasMatches, canConfirm = hasMatches, canReset = true) => {
+    list.hidden = !hasMatches;
+    input.setAttribute('aria-expanded', String(hasMatches));
+    hints.hidden = !canConfirm;
+    reset.hidden = !canReset || canConfirm || !input.value;
+  };
+}
+
 // All three search dialogs keep keyboard focus in the input. Moving through
 // a long list should touch only the old and new rows.
 export function selectPaletteOption(input, option, scroll) {
@@ -36,6 +62,26 @@ export function bindPaletteInput({ input, dialog, render, items, selected, selec
   }, options);
   input.addEventListener('input', event => {
     if (!composing && !event.isComposing) render();
+  }, options);
+  dialog.addEventListener('keydown', event => {
+    if (composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.altKey) return;
+    if (event.ctrlKey || event.metaKey) {
+      if (!event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    // A top-layer dialog can still tab to browser chrome in a WebView.
+    const controls = [...dialog.querySelectorAll('input, button:not([role="option"])')]
+      .filter(node => !node.disabled && node.getClientRects().length);
+    const first = controls[0], last = controls.at(-1);
+    if (event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus({ preventScroll: true });
+    }
   }, options);
   input.addEventListener('keydown', event => {
     if (composing || event.isComposing || event.keyCode === 229) {

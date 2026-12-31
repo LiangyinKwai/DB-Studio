@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, revealObject, setTabReadOnly } from './playwright-import.mjs';
 import { createWorkspaceFixture } from './fixtures/workspace-fixture.mjs';
@@ -40,7 +40,7 @@ const invoke = async (command, args) => {
 };
 const server = createServer((req, res) => {
   const file = resolve(dist, decodeURIComponent((req.url || '/').split('?')[0]).slice(1) || 'index.html');
-  if (!file.startsWith(dist + '/') || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)] || 'application/octet-stream' });
   createReadStream(file).pipe(res);
 });
@@ -94,7 +94,7 @@ try {
   assert.equal(writes.length, 3);
   assert.equal(await page.locator('[data-position="0"][data-column-index="1"]').innerText(), 'paid');
   await edit(0, 1, 'meta shortcut');
-  await page.keyboard.press('Meta+s'); await saved(4);
+  await page.keyboard.press('ControlOrMeta+s'); await saved(4);
   await edit(1, 1, 'control shortcut');
   await page.keyboard.press('Control+s'); await saved(5);
   await edit(0, 1, 'single only'); await edit(1, 1, 'keep draft');
@@ -107,7 +107,7 @@ try {
   await page.locator('#discardTableChanges').click();
   await edit(0, 1, 'partial success'); await edit(0, 2, 'retry note'); await edit(1, 1, 'not executed');
   failAt = writes.length + 2;
-  await page.keyboard.press('Meta+s');
+  await page.keyboard.press('ControlOrMeta+s');
   await until(() => page.locator('#toast').innerText().then(text => text.includes('已保存 1 格')));
   assert.equal(writes.length, 8);
   assert.equal(rows[0][1], 'partial success');
@@ -118,7 +118,7 @@ try {
   await page.locator('#saveTableChanges').click(); await saved(10);
   assert.equal(rows[0][2], 'retry note'); assert.equal(rows[1][1], 'not executed');
   await edit(0, 1, 'held save'); hold = true;
-  await page.keyboard.press('Meta+s'); await until(() => Boolean(release));
+  await page.keyboard.press('ControlOrMeta+s'); await until(() => Boolean(release));
   assert.ok(await page.locator('#discardTableChanges').isDisabled());
   await page.keyboard.press('Control+s');
   assert.equal(writes.length, 11);
@@ -128,7 +128,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#tableToolbarTitle').textContent.includes('exact_100'));
   assert.ok(await page.locator('#saveTableChanges').isDisabled());
   await edit(0, 1, 'save other table');
-  await page.keyboard.press('Meta+s'); await saved(12);
+  await page.keyboard.press('ControlOrMeta+s'); await saved(12);
   assert.ok(writes.at(-1).sql.includes('"public"."exact_100"'));
   assert.equal(rows[0][1], 'held save');
   await page.locator(`.query-tab[data-tab-id="${originalTab}"] .tab-select`).click();
@@ -144,9 +144,9 @@ try {
   assert.match(writes[beforePrimary].sql, new RegExp(`SET "id" = E'${newKey}'.*WHERE "id" IS NOT DISTINCT FROM E'${oldKey}'`));
   assert.match(writes[beforePrimary + 1].sql, new RegExp(`WHERE "id" IS NOT DISTINCT FROM E'${newKey}'`));
   assert.equal(rows[0][0], newKey); assert.equal(rows[0][2], 'after primary key');
-  await edit(0, 1, 'continue after key change'); await page.keyboard.press('Meta+s'); await saved(beforePrimary + 3);
+  await edit(0, 1, 'continue after key change'); await page.keyboard.press('ControlOrMeta+s'); await saved(beforePrimary + 3);
   assert.match(writes.at(-1).sql, new RegExp(`WHERE "id" IS NOT DISTINCT FROM E'${newKey}'`));
-  await edit(0, 0, rows[1][0]); await page.keyboard.press('Meta+s');
+  await edit(0, 0, rows[1][0]); await page.keyboard.press('ControlOrMeta+s');
   await until(() => page.locator('#toast').innerText().then(text => text.includes('duplicate primary key')));
   assert.ok(await page.locator('#saveTableChanges').isEnabled()); assert.equal(rows[0][0], newKey);
   await page.locator('#discardTableChanges').click();

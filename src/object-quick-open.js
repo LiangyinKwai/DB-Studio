@@ -1,4 +1,4 @@
-import { bindPaletteInput, selectPaletteOption } from './command-palette-input.js';
+import { bindPaletteInput, paletteFeedback, selectPaletteOption } from './command-palette-input.js';
 import { redisKeyTypePresentation } from './redis-key-icons.js';
 import { redisPageKeyType, redisKeyLabel } from './redis-key-metadata.js';
 
@@ -111,7 +111,7 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
   dialog.className = "object-quick-open";
   dialog.setAttribute("aria-labelledby", `${prefix}-title`);
   dialog.innerHTML = `<div class="object-quick-open-heading"><h2 id="${prefix}-title">快速打开对象</h2><span>仅搜索已加载的对象</span></div>
-    <div class="object-quick-open-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="text" role="combobox" aria-label="搜索对象" aria-autocomplete="list" aria-controls="${prefix}-list" aria-expanded="false" placeholder="搜索名称或字段，支持 db:库名、schema:名称…" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="object-quick-open-close" title="关闭（Esc）" aria-label="关闭对象搜索"><kbd>Esc</kbd></button></div>
+    <div class="object-quick-open-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="text" role="combobox" aria-label="搜索对象" aria-autocomplete="list" aria-controls="${prefix}-list" aria-expanded="false" placeholder="搜索名称或字段，支持 db:库名、schema:名称…" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="object-quick-open-close" tabindex="0" title="关闭（Esc）" aria-label="关闭对象搜索"><kbd>Esc</kbd></button></div>
     <div class="object-quick-open-results" id="${prefix}-list" role="listbox" aria-label="匹配对象"></div>
     <div class="object-quick-open-empty" hidden><strong>没有匹配的对象</strong><span>调整关键词或在左侧展开其他数据库。</span></div>
     <div class="object-quick-open-footer"><span><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <span class="object-quick-open-structure"><kbd>Shift ↵</kbd> 结构</span></span><span class="object-quick-open-count" role="status" aria-live="polite" aria-atomic="true"></span></div>`;
@@ -193,19 +193,19 @@ export function createObjectQuickOpen({ getEntries, onOpen, onError = console.er
       empty.querySelector('strong').textContent = entries.length ? '没有匹配的对象' : '尚未加载对象';
       empty.querySelector('span').textContent = entries.length ? '调整关键词或在左侧展开其他数据库。' : '在左侧展开数据库或 Redis 逻辑库，即可搜索其中的对象。';
     }
-    results.hidden = visible.length === 0;
+    feedback(visible.length > 0);
     count.textContent = search.truncated ? `显示 ${visible.length} / ${search.total} 项，请缩小范围` : `${search.total} 个对象`;
     select(visible.length ? 0 : -1, false);
     results.scrollTop = 0;
   };
-  const open = (initialQuery = "") => {
+  const feedback = paletteFeedback(input, results, dialog.querySelector(".object-quick-open-footer > span"), render);
+  const open = (initialQuery = "", trigger = document.activeElement) => {
     try {
       entries = getEntries();
-      if (!dialog.open) previousFocus = document.activeElement;
+      if (!dialog.open) previousFocus = trigger;
       input.value = String(initialQuery ?? "");
       render();
       if (!dialog.open) dialog.showModal();
-      input.setAttribute("aria-expanded", "true");
       input.focus({ preventScroll: true });
     } catch (error) { onError(error); }
   };
